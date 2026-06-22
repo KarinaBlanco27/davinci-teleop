@@ -1,17 +1,23 @@
 #!/usr/bin/env python
 """
-=== PC ESCLAVO (donde esta el brazo follower + camara) ===
+=== PC ESCLAVO (donde estan los brazos follower + camaras) ===
 
-Peer WebRTC con aiortc. Se conecta al servidor de señalizacion que corre en la
-PC maestra (leader_bridge.py), establece una conexion P2P con el navegador del
-operador y:
-  - Envia el video de la camara wrist (track de video WebRTC, H.264/VP8).
+Peer WebRTC con aiortc. Maneja UNO O VARIOS brazos esclavos; cada brazo:
+  - Se conecta al servidor de señalizacion de la PC maestra (leader_bridge.py)
+    en su propia SALA ("room"), para emparejarse con su maestro correspondiente.
+  - Envia el video de su camara (track de video WebRTC, H.264/VP8).
   - Recibe comandos de posicion por un DataChannel y los aplica al SO-101 follower.
   - Devuelve telemetria (posicion real del follower) y responde pings de latencia.
 
-Uso (en la PC del brazo esclavo):
-    python follower_webrtc.py --port=COM24 --id=my_awesome_follower_arm \
-        --camera_index=2 --signal_url=ws://IP_DEL_MAESTRO:8080/signal
+Uso con DOS brazos esclavos (left y right):
+    python follower_webrtc.py ^
+        --arm left:COM4:my_awesome_follower_arm:1 ^
+        --arm right:COM5:my_second_follower_arm:2 ^
+        --signal_url=ws://IP_DEL_MAESTRO:8090/signal
+
+Cada --arm es  nombre:puerto:id:indice_camara  (el nombre debe coincidir con el
+del maestro y con la lista ARMS en web/app.js). Usa indice_camara = -1 si ese
+brazo no tiene camara.
 
 Para detener: Ctrl+C
 """
@@ -68,15 +74,18 @@ class CameraTrack(VideoStreamTrack):
 
 
 # ---------------------------------------------------------------------------
-# Logica principal
+# Logica de UN brazo esclavo (corre como una tarea async independiente)
 # ---------------------------------------------------------------------------
-async def run(args):
+async def run_arm(cfg: dict, args):
+    name = cfg["name"]
+    log = logging.getLogger(f"follower[{name}]")
+
     # Brazo follower SIN camara (la camara la maneja el track de video aparte,
     # para no abrir el dispositivo dos veces).
-    robot = SO101Follower(SO101FollowerConfig(port=args.port, id=args.id, cameras={}))
-    logger.info("Conectando brazo esclavo (usando calibracion existente)...")
+    robot = SO101Follower(SO101FollowerConfig(port=cfg["port"], id=cfg["id"], cameras={}))
+    log.info(f"Conectando brazo esclavo '{name}' en {cfg['port']} (usando calibracion existente)...")
     robot.connect(calibrate=False)
-    logger.info("Brazo esclavo conectado.")
+    log.info(f"Brazo esclavo '{name}' conectado.")
 
     ice_servers = [RTCIceServer(urls=["stun:stun.l.google.com:19302"])]
     if args.turn_url:
@@ -85,15 +94,18 @@ async def run(args):
         )
     pc = RTCPeerConnection(RTCConfiguration(iceServers=ice_servers))
 
-    camera_track = CameraTrack(args.camera_index, args.width, args.height, args.fps)
-    pc.addTrack(camera_track)
+    camera_track = None
+    if cfg["cam"] >= 0:
+        camera_track = CameraTrack(cfg["cam"], args.width, args.height, args.fps)
+        pc.addTrack(camera_track)
+    else:
+        log.info(f"Brazo '{name}' sin camara (indice -1).")
 
     last_cmd_time = [time.time()]
-    watchdog_ms = args.watchdog_timeout_ms
 
     @pc.on("datachannel")
     def on_datachannel(channel):
-        logger.info(f"DataChannel abierto: {channel.label}")
+        log.info(f"DataChannel abierto: {channel.label}")
 
         # Enviar telemetria del follower periodicamente
         async def telemetry_loop():
@@ -104,7 +116,7 @@ async def run(args):
                     if channel.readyState == "open":
                         channel.send(json.dumps({"type": "telemetry", "data": pos}))
                 except Exception as e:
-                    logger.error(f"Error de telemetria: {e}")
+                    log.error(f"Error de telemetria: {e}")
                 await asyncio.sleep(0.1)  # 10 Hz
 
         asyncio.ensure_future(telemetry_loop())
@@ -121,12 +133,13 @@ async def run(args):
                     robot.send_action(action)
                     last_cmd_time[0] = time.time()
             except Exception as e:
-                logger.error(f"Error procesando mensaje: {e}")
+                log.error(f"Error procesando mensaje: {e}")
 
-    # --- Señalizacion: conectarse al servidor en la PC maestra ---
+    # --- Señalizacion: conectarse a la sala de este brazo en la PC maestra ---
     async with ClientSession() as session:
-        async with session.ws_connect(f"{args.signal_url}?peer=follower") as ws:
-            logger.info(f"Conectado a la señalizacion en {args.signal_url}. Esperando offer del navegador...")
+        url = f"{args.signal_url}?room={name}&peer=follower"
+        async with session.ws_connect(url) as ws:
+            log.info(f"Conectado a la señalizacion (sala '{name}'). Esperando offer del navegador...")
 
             async def send_signal(obj):
                 await ws.send_str(json.dumps(obj))
@@ -156,10 +169,8 @@ async def run(args):
                     )
                     answer = await pc.createAnswer()
                     await pc.setLocalDescription(answer)
-                    await send_signal(
-                        {"type": "answer", "sdp": pc.localDescription.sdp}
-                    )
-                    logger.info("Answer enviado. Conexion P2P estableciendose...")
+                    await send_signal({"type": "answer", "sdp": pc.localDescription.sdp})
+                    log.info("Answer enviado. Conexion P2P estableciendose...")
 
                 elif data["type"] == "ice" and data.get("candidate"):
                     from aiortc.sdp import candidate_from_sdp
@@ -170,21 +181,45 @@ async def run(args):
                     cand.sdpMLineIndex = c.get("sdpMLineIndex")
                     await pc.addIceCandidate(cand)
 
-    camera_track.stop()
+    if camera_track is not None:
+        camera_track.stop()
     await pc.close()
     robot.disconnect()
 
 
+# ---------------------------------------------------------------------------
+# Logica principal: lanza una tarea por brazo
+# ---------------------------------------------------------------------------
+async def run(args):
+    tasks = [asyncio.create_task(run_arm(cfg, args)) for cfg in args.arm]
+    await asyncio.gather(*tasks)
+
+
+def parse_arm(s: str) -> dict:
+    """Convierte 'nombre:puerto:id:indice_camara' en un dict."""
+    parts = s.split(":")
+    if len(parts) != 4:
+        raise argparse.ArgumentTypeError(
+            f"--arm debe tener el formato nombre:puerto:id:indice_camara  (recibido: '{s}')"
+        )
+    return {"name": parts[0], "port": parts[1], "id": parts[2], "cam": int(parts[3])}
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--port", required=True, help="Puerto serial del brazo esclavo, ej. COM24")
-    parser.add_argument("--id", default="follower_arm")
-    parser.add_argument("--camera_index", type=int, default=2)
+    parser.add_argument(
+        "--arm",
+        action="append",
+        required=True,
+        type=parse_arm,
+        metavar="nombre:puerto:id:cam",
+        help="Brazo esclavo. Repetir para varios. Ej: --arm left:COM4:my_follower:1",
+    )
     parser.add_argument("--width", type=int, default=640)
     parser.add_argument("--height", type=int, default=480)
     parser.add_argument("--fps", type=int, default=30)
     parser.add_argument(
-        "--signal_url", required=True, help="ws://IP_DEL_MAESTRO:8080/signal"
+        "--signal_url", required=True, help="ws://IP_DEL_MAESTRO:8090/signal"
     )
     parser.add_argument("--watchdog_timeout_ms", type=int, default=500)
     # TURN opcional (para NAT estricto entre paises)

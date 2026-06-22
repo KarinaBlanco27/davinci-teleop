@@ -1,3 +1,14 @@
+// Consola del operador (PC maestra). Maneja VARIOS pares maestro/esclavo.
+// Para cada brazo en ARMS el navegador:
+//  - abre una conexion WebRTC propia (en su "sala") y recibe el video del esclavo
+//  - abre un DataChannel "control" para enviar comandos y medir RTT
+//  - recibe la posicion del maestro desde leader_bridge (ws /positions, etiquetada)
+//  - reenvia esas posiciones al esclavo correspondiente
+
+// IMPORTANTE: estos nombres deben coincidir con los --arm de leader_bridge.py
+// y follower_webrtc.py (mismo nombre = mismo par maestro/esclavo).
+const ARMS = ["left", "right"];
+
 const MOTORS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"];
 const ICE_SERVERS = [{ urls: "stun:stun.l.google.com:19302" }];
 
@@ -5,20 +16,18 @@ const ICE_SERVERS = [{ urls: "stun:stun.l.google.com:19302" }];
 // Sin parametro usa el mismo host (modo local)
 const SERVER_PARAM = new URLSearchParams(location.search).get("server");
 const WS_BASE = SERVER_PARAM
-  ? SERVER_PARAM.replace(/\/$/, "")           // ej. wss://xxxx.ngrok-free.app
+  ? SERVER_PARAM.replace(/\/$/, "")
   : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
 
-let pc = null;
-let signalWs = null;
+// Estado por brazo
+const conns = {}; // nombre -> { pc, signalWs, controlDc, leaderPos, followerPos, statsTimer }
 let posWs = null;
-let controlDc = null;
+let cmdTimer = null;
+let pingTimer = null;
 
-let latestLeaderPos = {};
-let latestFollowerPos = {};
-let sendCmdTimer = null;
-let cmdCount = 0;
-
+// --- Helpers de UI ---
 const $ = (id) => document.getElementById(id);
+const title = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 
 function log(msg, cls = "") {
   const el = $("log");
@@ -29,158 +38,199 @@ function log(msg, cls = "") {
   el.scrollTop = el.scrollHeight;
 }
 
-function setPill(id, text, cls) {
-  const el = $(id);
-  el.querySelector("b").textContent = text;
-  el.className = "pill " + (cls || "");
-}
+// --- Construir la UI dinamicamente segun ARMS ---
+function buildUI() {
+  const grid = $("videoGrid");
+  const tel = $("telemetryArms");
 
-function buildJointTable() {
-  const tb = $("jointTbody");
-  tb.innerHTML = "";
-  for (const m of MOTORS) {
-    const tr = document.createElement("tr");
-    tr.innerHTML = `<td>${m}</td><td id="m-${m}">—</td><td id="f-${m}">—</td><td id="d-${m}">—</td>`;
-    tb.appendChild(tr);
+  for (const arm of ARMS) {
+    // Panel de video
+    const wrap = document.createElement("div");
+    wrap.className = "video-wrap";
+    wrap.id = `wrap-${arm}`;
+    wrap.innerHTML = `
+      <div class="arm-label">${title(arm)}</div>
+      <video id="video-${arm}" autoplay playsinline muted></video>
+      <div class="video-overlay" id="overlay-${arm}">Esperando video…</div>
+      <div class="hud">
+        <div class="hud-item"><span>RTT</span><b id="rtt-${arm}">— ms</b></div>
+        <div class="hud-item"><span>Video</span><b id="fps-${arm}">— fps</b></div>
+        <div class="hud-item"><span>Estado</span><b id="state-${arm}">—</b></div>
+      </div>
+      <button class="btn-fullscreen" data-arm="${arm}" title="Pantalla completa">⛶</button>`;
+    grid.appendChild(wrap);
+
+    // Bloque de telemetria
+    const block = document.createElement("div");
+    block.className = "tel-arm";
+    block.innerHTML = `
+      <h2>${title(arm)}</h2>
+      <table>
+        <thead><tr><th>Motor</th><th>Maestro</th><th>Esclavo</th><th>Δ</th></tr></thead>
+        <tbody id="tbody-${arm}"></tbody>
+      </table>`;
+    tel.appendChild(block);
+
+    const tb = block.querySelector(`#tbody-${arm}`);
+    for (const m of MOTORS) {
+      const tr = document.createElement("tr");
+      tr.innerHTML = `<td>${m}</td><td id="m-${arm}-${m}">—</td><td id="f-${arm}-${m}">—</td><td id="d-${arm}-${m}">—</td>`;
+      tb.appendChild(tr);
+    }
+
+    conns[arm] = { pc: null, signalWs: null, controlDc: null, leaderPos: {}, followerPos: {}, statsTimer: null };
   }
+
+  // Botones de pantalla completa
+  document.querySelectorAll(".btn-fullscreen").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const wrap = $(`wrap-${btn.dataset.arm}`);
+      if (!document.fullscreenElement) wrap.requestFullscreen().catch(() => {});
+      else document.exitFullscreen();
+    });
+  });
 }
 
-function updateJointTable() {
+function setState(arm, text, cls) {
+  const el = $(`state-${arm}`);
+  el.textContent = text;
+  el.className = cls || "";
+}
+
+function updateTable(arm) {
+  const c = conns[arm];
   for (const m of MOTORS) {
-    const lp = latestLeaderPos[`${m}.pos`];
-    const fp = latestFollowerPos[`${m}.pos`];
-    if (lp !== undefined) $(`m-${m}`).textContent = lp.toFixed(1);
-    if (fp !== undefined) $(`f-${m}`).textContent = fp.toFixed(1);
+    const lp = c.leaderPos[`${m}.pos`];
+    const fp = c.followerPos[`${m}.pos`];
+    if (lp !== undefined) $(`m-${arm}-${m}`).textContent = lp.toFixed(1);
+    if (fp !== undefined) $(`f-${arm}-${m}`).textContent = fp.toFixed(1);
     if (lp !== undefined && fp !== undefined) {
       const d = lp - fp;
-      const cell = $(`d-${m}`);
+      const cell = $(`d-${arm}-${m}`);
       cell.textContent = d.toFixed(1);
       cell.className = Math.abs(d) > 8 ? "delta-hi" : "";
     }
   }
 }
 
-// --- WebSocket local: posiciones del brazo maestro ---
+// --- WebSocket local: posiciones de todos los maestros (etiquetadas por brazo) ---
 function connectPositions() {
   posWs = new WebSocket(`${WS_BASE}/positions`);
-  posWs.onopen = () => setPill("pill-arm", "leyendo", "ok");
-  posWs.onclose = () => setPill("pill-arm", "desconectado", "danger");
-  posWs.onerror = () => setPill("pill-arm", "error", "danger");
+  posWs.onopen = () => { $("pill-pos").querySelector("b").textContent = "leyendo"; $("pill-pos").className = "pill ok"; };
+  posWs.onclose = () => { $("pill-pos").querySelector("b").textContent = "cerrado"; $("pill-pos").className = "pill danger"; };
+  posWs.onerror = () => { $("pill-pos").querySelector("b").textContent = "error"; $("pill-pos").className = "pill danger"; };
   posWs.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
-    if (msg.type === "positions") {
-      latestLeaderPos = msg.data;
-      updateJointTable();
+    if (msg.type === "positions" && conns[msg.arm]) {
+      conns[msg.arm].leaderPos = msg.data;
+      updateTable(msg.arm);
     }
   };
 }
 
-// --- Señalizacion WebRTC ---
-function connectSignaling() {
-  signalWs = new WebSocket(`${WS_BASE}/signal?peer=browser`);
-  signalWs.onopen = async () => {
-    setPill("pill-signal", "conectada", "ok");
-    log("Señalizacion conectada. Creando oferta…", "ok");
-    await startWebRTC();
+// --- Señalizacion + WebRTC por brazo ---
+function connectArm(arm) {
+  const c = conns[arm];
+  c.signalWs = new WebSocket(`${WS_BASE}/signal?room=${arm}&peer=browser`);
+  c.signalWs.onopen = async () => {
+    setState(arm, "señalizando", "warn");
+    log(`[${arm}] señalizacion conectada. Creando oferta…`, "ok");
+    await startWebRTC(arm);
   };
-  signalWs.onclose = () => setPill("pill-signal", "cerrada", "warn");
-  signalWs.onerror = () => { setPill("pill-signal", "error", "danger"); log("Error de señalizacion", "err"); };
-  signalWs.onmessage = async (ev) => {
+  c.signalWs.onerror = () => { setState(arm, "error señal", "danger"); log(`[${arm}] error de señalizacion`, "err"); };
+  c.signalWs.onmessage = async (ev) => {
     const data = JSON.parse(ev.data);
     if (data.type === "answer") {
-      await pc.setRemoteDescription({ type: "answer", sdp: data.sdp });
-      log("Answer del esclavo recibido.", "ok");
+      await c.pc.setRemoteDescription({ type: "answer", sdp: data.sdp });
+      log(`[${arm}] answer del esclavo recibido.`, "ok");
     } else if (data.type === "ice" && data.candidate) {
-      try { await pc.addIceCandidate(data.candidate); } catch (e) { log("ICE err: " + e, "err"); }
+      try { await c.pc.addIceCandidate(data.candidate); } catch (e) { log(`[${arm}] ICE err: ${e}`, "err"); }
     }
   };
 }
 
-function sendSignal(obj) {
-  if (signalWs && signalWs.readyState === WebSocket.OPEN) signalWs.send(JSON.stringify(obj));
+function sendSignal(arm, obj) {
+  const ws = conns[arm].signalWs;
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify(obj));
 }
 
-async function startWebRTC() {
-  pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
+async function startWebRTC(arm) {
+  const c = conns[arm];
+  c.pc = new RTCPeerConnection({ iceServers: ICE_SERVERS });
 
-  pc.onicecandidate = (ev) => {
-    if (ev.candidate) sendSignal({ type: "ice", candidate: ev.candidate });
+  c.pc.onicecandidate = (ev) => {
+    if (ev.candidate) sendSignal(arm, { type: "ice", candidate: ev.candidate });
   };
 
-  pc.onconnectionstatechange = () => {
-    const s = pc.connectionState;
+  c.pc.onconnectionstatechange = () => {
+    const s = c.pc.connectionState;
     const cls = s === "connected" ? "ok" : (s === "failed" || s === "disconnected") ? "danger" : "warn";
-    setPill("pill-webrtc", s, cls);
-    log("WebRTC: " + s, cls === "ok" ? "ok" : "");
+    setState(arm, s, cls);
+    log(`[${arm}] WebRTC: ${s}`, cls === "ok" ? "ok" : "");
   };
 
-  pc.ontrack = (ev) => {
-    $("remoteVideo").srcObject = ev.streams[0];
-    $("videoOverlay").classList.add("hidden");
-    log("Video del esclavo recibido.", "ok");
-    monitorVideoStats();
+  c.pc.ontrack = (ev) => {
+    $(`video-${arm}`).srcObject = ev.streams[0];
+    $(`overlay-${arm}`).classList.add("hidden");
+    log(`[${arm}] video del esclavo recibido.`, "ok");
+    monitorStats(arm);
   };
 
-  controlDc = pc.createDataChannel("control");
-  controlDc.onopen = () => { log("DataChannel abierto.", "ok"); startSending(); startPing(); };
-  controlDc.onclose = () => log("DataChannel cerrado.");
-  controlDc.onmessage = (ev) => {
+  // DataChannel de control (lo crea el offerer)
+  c.controlDc = c.pc.createDataChannel("control");
+  c.controlDc.onopen = () => log(`[${arm}] DataChannel abierto.`, "ok");
+  c.controlDc.onclose = () => log(`[${arm}] DataChannel cerrado.`);
+  c.controlDc.onmessage = (ev) => {
     const msg = JSON.parse(ev.data);
     if (msg.type === "pong") {
-      const rtt = Math.round(performance.now() - msg.t);
-      $("hud-rtt").textContent = rtt + " ms";
+      $(`rtt-${arm}`).textContent = Math.round(performance.now() - msg.t) + " ms";
     } else if (msg.type === "telemetry") {
-      latestFollowerPos = msg.data;
-      updateJointTable();
+      c.followerPos = msg.data;
+      updateTable(arm);
     }
   };
 
-  pc.addTransceiver("video", { direction: "recvonly" });
+  c.pc.addTransceiver("video", { direction: "recvonly" });
 
-  const offer = await pc.createOffer();
-  await pc.setLocalDescription(offer);
-  sendSignal({ type: "offer", sdp: pc.localDescription.sdp });
+  const offer = await c.pc.createOffer();
+  await c.pc.setLocalDescription(offer);
+  sendSignal(arm, { type: "offer", sdp: c.pc.localDescription.sdp });
 }
 
-// --- Envio de comandos al esclavo ---
-function startSending() {
-  cmdCount = 0;
-  let lastRate = performance.now();
-  sendCmdTimer = setInterval(() => {
-    if (controlDc && controlDc.readyState === "open" && $("chkSendCmds").checked) {
-      if (Object.keys(latestLeaderPos).length) {
-        controlDc.send(JSON.stringify({ type: "command", data: latestLeaderPos }));
-        cmdCount++;
+// --- Bucles globales: comandos (50 Hz) y ping (2 Hz) para todos los brazos ---
+function startLoops() {
+  cmdTimer = setInterval(() => {
+    if (!$("chkSendCmds").checked) return;
+    for (const arm of ARMS) {
+      const c = conns[arm];
+      if (c.controlDc && c.controlDc.readyState === "open" && Object.keys(c.leaderPos).length) {
+        c.controlDc.send(JSON.stringify({ type: "command", data: c.leaderPos }));
       }
     }
-    const now = performance.now();
-    if (now - lastRate >= 1000) {
-      $("hud-cmdrate").textContent = cmdCount + " Hz";
-      cmdCount = 0;
-      lastRate = now;
-    }
   }, 1000 / 50);
-}
 
-function startPing() {
-  setInterval(() => {
-    if (controlDc && controlDc.readyState === "open") {
-      controlDc.send(JSON.stringify({ type: "ping", t: performance.now() }));
+  pingTimer = setInterval(() => {
+    for (const arm of ARMS) {
+      const c = conns[arm];
+      if (c.controlDc && c.controlDc.readyState === "open") {
+        c.controlDc.send(JSON.stringify({ type: "ping", t: performance.now() }));
+      }
     }
   }, 500);
 }
 
-// --- Estadisticas de video (fps) ---
-async function monitorVideoStats() {
+// --- Estadisticas de video (fps) por brazo ---
+function monitorStats(arm) {
+  const c = conns[arm];
   let lastFrames = 0, lastTs = 0;
-  setInterval(async () => {
-    if (!pc) return;
-    const stats = await pc.getStats();
+  c.statsTimer = setInterval(async () => {
+    if (!c.pc) return;
+    const stats = await c.pc.getStats();
     stats.forEach((r) => {
       if (r.type === "inbound-rtp" && r.kind === "video") {
         if (lastTs) {
           const fps = ((r.framesDecoded - lastFrames) / ((r.timestamp - lastTs) / 1000)).toFixed(0);
-          $("hud-fps").textContent = fps + " fps";
+          $(`fps-${arm}`).textContent = fps + " fps";
         }
         lastFrames = r.framesDecoded;
         lastTs = r.timestamp;
@@ -189,23 +239,7 @@ async function monitorVideoStats() {
   }, 1000);
 }
 
-// --- Pantalla completa ---
-function toggleFullscreen() {
-  const wrap = $("videoWrap");
-  if (!document.fullscreenElement) {
-    wrap.requestFullscreen().catch(() => {});
-  } else {
-    document.exitFullscreen();
-  }
-}
-
-document.addEventListener("fullscreenchange", () => {
-  const btn = $("btnFullscreen");
-  btn.textContent = document.fullscreenElement ? "✕" : "⛶";
-  btn.title = document.fullscreenElement ? "Salir de pantalla completa" : "Pantalla completa";
-});
-
-// Salir con Escape ya lo hace el navegador, pero por si acaso
+// --- Salir de pantalla completa con Escape (el navegador ya lo hace, por si acaso) ---
 document.addEventListener("keydown", (e) => {
   if (e.key === "Escape" && document.fullscreenElement) document.exitFullscreen();
 });
@@ -215,26 +249,31 @@ function connectAll() {
   $("btnConnect").disabled = true;
   $("btnDisconnect").disabled = false;
   connectPositions();
-  connectSignaling();
+  for (const arm of ARMS) connectArm(arm);
+  startLoops();
 }
 
 function disconnectAll() {
   $("btnConnect").disabled = false;
   $("btnDisconnect").disabled = true;
-  if (sendCmdTimer) clearInterval(sendCmdTimer);
-  if (controlDc) controlDc.close();
-  if (pc) pc.close();
-  if (signalWs) signalWs.close();
+  if (cmdTimer) clearInterval(cmdTimer);
+  if (pingTimer) clearInterval(pingTimer);
+  for (const arm of ARMS) {
+    const c = conns[arm];
+    if (c.statsTimer) clearInterval(c.statsTimer);
+    if (c.controlDc) c.controlDc.close();
+    if (c.pc) c.pc.close();
+    if (c.signalWs) c.signalWs.close();
+    c.pc = null; c.controlDc = null; c.signalWs = null; c.statsTimer = null;
+    $(`overlay-${arm}`).classList.remove("hidden");
+    setState(arm, "—", "");
+  }
   if (posWs) posWs.close();
-  pc = null;
-  setPill("pill-webrtc", "—", "");
-  $("videoOverlay").classList.remove("hidden");
   log("Desconectado.");
 }
 
 // --- Init ---
-buildJointTable();
+buildUI();
 $("btnConnect").addEventListener("click", connectAll);
 $("btnDisconnect").addEventListener("click", disconnectAll);
-$("btnFullscreen").addEventListener("click", toggleFullscreen);
-log("Consola lista. Pulsa «Conectar».");
+log(`Consola lista (${ARMS.length} brazos: ${ARMS.join(", ")}). Pulsa «Conectar».`);

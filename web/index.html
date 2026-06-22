@@ -10,43 +10,25 @@
   <header>
     <h1>🔬 Consola de Teleoperacion Robotica</h1>
     <div class="status-bar">
-      <span class="pill" id="pill-signal">Señalizacion: <b>—</b></span>
-      <span class="pill" id="pill-webrtc">WebRTC: <b>—</b></span>
-      <span class="pill" id="pill-arm">Brazo maestro: <b>—</b></span>
+      <span class="pill" id="pill-pos">Posiciones: <b>—</b></span>
+      <button id="btnConnect" class="btn-primary">Conectar</button>
+      <button id="btnDisconnect" class="btn-danger" disabled>Desconectar</button>
+      <label class="switch">
+        <input type="checkbox" id="chkSendCmds" checked />
+        <span>Enviar comandos</span>
+      </label>
     </div>
   </header>
 
   <main>
+    <!-- Cuadricula de videos (una por brazo) — la genera app.js -->
     <section class="video-panel">
-      <div class="video-wrap" id="videoWrap">
-        <video id="remoteVideo" autoplay playsinline muted></video>
-        <div class="video-overlay" id="videoOverlay">Esperando video del esclavo…</div>
-        <div class="hud">
-          <div class="hud-item"><span>RTT</span><b id="hud-rtt">— ms</b></div>
-          <div class="hud-item"><span>Video</span><b id="hud-fps">— fps</b></div>
-          <div class="hud-item"><span>Cmd</span><b id="hud-cmdrate">— Hz</b></div>
-        </div>
-        <button id="btnFullscreen" class="btn-fullscreen" title="Pantalla completa">⛶</button>
-      </div>
-      <div class="controls">
-        <button id="btnConnect" class="btn-primary">Conectar</button>
-        <button id="btnDisconnect" class="btn-danger" disabled>Desconectar</button>
-        <label class="switch">
-          <input type="checkbox" id="chkSendCmds" checked />
-          <span>Enviar comandos al esclavo</span>
-        </label>
-      </div>
+      <div id="videoGrid" class="video-grid"></div>
     </section>
 
+    <!-- Telemetria por brazo + registro -->
     <aside class="telemetry-panel">
-      <h2>Telemetria de articulaciones</h2>
-      <table id="jointTable">
-        <thead>
-          <tr><th>Motor</th><th>Maestro</th><th>Esclavo</th><th>Δ</th></tr>
-        </thead>
-        <tbody id="jointTbody"></tbody>
-      </table>
-
+      <div id="telemetryArms"></div>
       <h2>Registro</h2>
       <div id="log" class="log"></div>
     </aside>

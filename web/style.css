@@ -34,7 +34,7 @@ header {
 
 header h1 { font-size: 18px; margin: 0; }
 
-.status-bar { display: flex; gap: 10px; flex-wrap: wrap; }
+.status-bar { display: flex; gap: 10px; flex-wrap: wrap; align-items: center; }
 
 .pill {
   font-size: 12px;
@@ -54,15 +54,22 @@ main {
   grid-template-columns: 1fr 360px;
   gap: 16px;
   padding: 16px;
-  max-width: 1400px;
+  max-width: 1500px;
   margin: 0 auto;
 }
 
-@media (max-width: 900px) {
+@media (max-width: 1000px) {
   main { grid-template-columns: 1fr; }
 }
 
 .video-panel { display: flex; flex-direction: column; gap: 12px; }
+
+/* Cuadricula de videos: se adapta al numero de brazos */
+.video-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+  gap: 12px;
+}
 
 .video-wrap {
   position: relative;
@@ -82,7 +89,22 @@ main {
   height: 100vh;
 }
 
-#remoteVideo { width: 100%; height: 100%; object-fit: contain; display: block; }
+.video-wrap video { width: 100%; height: 100%; object-fit: contain; display: block; }
+
+.arm-label {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  background: rgba(47,129,247,0.85);
+  color: #fff;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  padding: 4px 10px;
+  border-radius: 6px;
+  z-index: 2;
+}
 
 .video-overlay {
   position: absolute;
@@ -116,6 +138,9 @@ main {
 }
 .hud-item span { color: var(--text-dim); font-size: 10px; }
 .hud-item b { color: var(--accent); }
+.hud-item b.ok { color: var(--ok); }
+.hud-item b.warn { color: var(--warn); }
+.hud-item b.danger { color: var(--danger); }
 
 /* Boton pantalla completa — esquina inferior derecha del video */
 .btn-fullscreen {
@@ -136,15 +161,9 @@ main {
   cursor: pointer;
   opacity: 0.6;
   transition: opacity 0.15s;
+  z-index: 2;
 }
 .btn-fullscreen:hover { opacity: 1; }
-
-.controls {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  flex-wrap: wrap;
-}
 
 button {
   font-size: 14px;
@@ -166,12 +185,13 @@ button:disabled { opacity: 0.45; cursor: not-allowed; }
   border-radius: 10px;
   padding: 14px;
 }
+.tel-arm { margin-bottom: 14px; }
 .telemetry-panel h2 {
   font-size: 13px;
   text-transform: uppercase;
   letter-spacing: 0.06em;
   color: var(--text-dim);
-  margin: 4px 0 10px;
+  margin: 4px 0 8px;
 }
 
 table { width: 100%; border-collapse: collapse; font-family: var(--mono); font-size: 12.5px; }
@@ -181,7 +201,7 @@ th:first-child, td:first-child { text-align: left; color: var(--text-dim); }
 
 .log {
   margin-top: 6px;
-  height: 180px;
+  height: 160px;
   overflow-y: auto;
   background: var(--bg);
   border: 1px solid var(--border);
