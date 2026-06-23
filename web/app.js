@@ -9,6 +9,14 @@
 // y follower_webrtc.py (mismo nombre = mismo par maestro/esclavo).
 const ARMS = ["left", "right"];
 
+// Camaras de vista (solo video, sin brazo). Deben coincidir con los --camera
+// de follower_webrtc.py. Ej: --camera general:2
+const VIEWS = ["general"];
+
+// Todos los canales de video (brazos + vistas)
+const ALL = [...ARMS, ...VIEWS];
+const hasRobot = (name) => ARMS.includes(name);
+
 const MOTORS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"];
 const ICE_SERVERS = [{ urls: "stun:stun.l.google.com:19302" }];
 
@@ -43,42 +51,46 @@ function buildUI() {
   const grid = $("videoGrid");
   const tel = $("telemetryArms");
 
-  for (const arm of ARMS) {
-    // Panel de video
+  for (const name of ALL) {
+    const robot = hasRobot(name);
+
+    // Panel de video (para brazos y vistas)
     const wrap = document.createElement("div");
-    wrap.className = "video-wrap";
-    wrap.id = `wrap-${arm}`;
+    wrap.className = robot ? "video-wrap" : "video-wrap view-only";
+    wrap.id = `wrap-${name}`;
     wrap.innerHTML = `
-      <div class="arm-label">${title(arm)}</div>
-      <video id="video-${arm}" autoplay playsinline muted></video>
-      <div class="video-overlay" id="overlay-${arm}">Esperando video…</div>
+      <div class="arm-label">${title(name)}</div>
+      <video id="video-${name}" autoplay playsinline muted></video>
+      <div class="video-overlay" id="overlay-${name}">Esperando video…</div>
       <div class="hud">
-        <div class="hud-item"><span>RTT</span><b id="rtt-${arm}">— ms</b></div>
-        <div class="hud-item"><span>Video</span><b id="fps-${arm}">— fps</b></div>
-        <div class="hud-item"><span>Estado</span><b id="state-${arm}">—</b></div>
+        <div class="hud-item"><span>RTT</span><b id="rtt-${name}">— ms</b></div>
+        <div class="hud-item"><span>Video</span><b id="fps-${name}">— fps</b></div>
+        <div class="hud-item"><span>Estado</span><b id="state-${name}">—</b></div>
       </div>
-      <button class="btn-fullscreen" data-arm="${arm}" title="Pantalla completa">⛶</button>`;
+      <button class="btn-fullscreen" data-arm="${name}" title="Pantalla completa">⛶</button>`;
     grid.appendChild(wrap);
 
-    // Bloque de telemetria
-    const block = document.createElement("div");
-    block.className = "tel-arm";
-    block.innerHTML = `
-      <h2>${title(arm)}</h2>
-      <table>
-        <thead><tr><th>Motor</th><th>Maestro</th><th>Esclavo</th><th>Δ</th></tr></thead>
-        <tbody id="tbody-${arm}"></tbody>
-      </table>`;
-    tel.appendChild(block);
+    // Bloque de telemetria SOLO para brazos (las vistas no tienen motores)
+    if (robot) {
+      const block = document.createElement("div");
+      block.className = "tel-arm";
+      block.innerHTML = `
+        <h2>${title(name)}</h2>
+        <table>
+          <thead><tr><th>Motor</th><th>Maestro</th><th>Esclavo</th><th>Δ</th></tr></thead>
+          <tbody id="tbody-${name}"></tbody>
+        </table>`;
+      tel.appendChild(block);
 
-    const tb = block.querySelector(`#tbody-${arm}`);
-    for (const m of MOTORS) {
-      const tr = document.createElement("tr");
-      tr.innerHTML = `<td>${m}</td><td id="m-${arm}-${m}">—</td><td id="f-${arm}-${m}">—</td><td id="d-${arm}-${m}">—</td>`;
-      tb.appendChild(tr);
+      const tb = block.querySelector(`#tbody-${name}`);
+      for (const m of MOTORS) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td>${m}</td><td id="m-${name}-${m}">—</td><td id="f-${name}-${m}">—</td><td id="d-${name}-${m}">—</td>`;
+        tb.appendChild(tr);
+      }
     }
 
-    conns[arm] = { pc: null, signalWs: null, controlDc: null, leaderPos: {}, followerPos: {}, statsTimer: null };
+    conns[name] = { pc: null, signalWs: null, controlDc: null, leaderPos: {}, followerPos: {}, statsTimer: null };
   }
 
   // Botones de pantalla completa
@@ -98,6 +110,7 @@ function setState(arm, text, cls) {
 }
 
 function updateTable(arm) {
+  if (!hasRobot(arm)) return; // las vistas no tienen tabla de motores
   const c = conns[arm];
   for (const m of MOTORS) {
     const lp = c.leaderPos[`${m}.pos`];
@@ -209,9 +222,10 @@ function startLoops() {
     }
   }, 1000 / 50);
 
+  // Ping a TODOS los canales (brazos y vistas) para medir RTT
   pingTimer = setInterval(() => {
-    for (const arm of ARMS) {
-      const c = conns[arm];
+    for (const name of ALL) {
+      const c = conns[name];
       if (c.controlDc && c.controlDc.readyState === "open") {
         c.controlDc.send(JSON.stringify({ type: "ping", t: performance.now() }));
       }
@@ -249,7 +263,7 @@ function connectAll() {
   $("btnConnect").disabled = true;
   $("btnDisconnect").disabled = false;
   connectPositions();
-  for (const arm of ARMS) connectArm(arm);
+  for (const name of ALL) connectArm(name);
   startLoops();
 }
 
@@ -258,15 +272,15 @@ function disconnectAll() {
   $("btnDisconnect").disabled = true;
   if (cmdTimer) clearInterval(cmdTimer);
   if (pingTimer) clearInterval(pingTimer);
-  for (const arm of ARMS) {
-    const c = conns[arm];
+  for (const name of ALL) {
+    const c = conns[name];
     if (c.statsTimer) clearInterval(c.statsTimer);
     if (c.controlDc) c.controlDc.close();
     if (c.pc) c.pc.close();
     if (c.signalWs) c.signalWs.close();
     c.pc = null; c.controlDc = null; c.signalWs = null; c.statsTimer = null;
-    $(`overlay-${arm}`).classList.remove("hidden");
-    setState(arm, "—", "");
+    $(`overlay-${name}`).classList.remove("hidden");
+    setState(name, "—", "");
   }
   if (posWs) posWs.close();
   log("Desconectado.");

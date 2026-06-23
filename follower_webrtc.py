@@ -74,68 +74,19 @@ class CameraTrack(VideoStreamTrack):
 
 
 # ---------------------------------------------------------------------------
-# Logica de UN brazo esclavo (corre como una tarea async independiente)
+# Helper: bucle de señalizacion (lo comparten brazos y camaras)
 # ---------------------------------------------------------------------------
-async def run_arm(cfg: dict, args):
-    name = cfg["name"]
-    log = logging.getLogger(f"follower[{name}]")
-
-    # Brazo follower SIN camara (la camara la maneja el track de video aparte,
-    # para no abrir el dispositivo dos veces).
-    robot = SO101Follower(SO101FollowerConfig(port=cfg["port"], id=cfg["id"], cameras={}))
-    log.info(f"Conectando brazo esclavo '{name}' en {cfg['port']} (usando calibracion existente)...")
-    robot.connect(calibrate=False)
-    log.info(f"Brazo esclavo '{name}' conectado.")
-
+def make_ice_servers(args):
     ice_servers = [RTCIceServer(urls=["stun:stun.l.google.com:19302"])]
     if args.turn_url:
         ice_servers.append(
             RTCIceServer(urls=[args.turn_url], username=args.turn_user, credential=args.turn_pass)
         )
-    pc = RTCPeerConnection(RTCConfiguration(iceServers=ice_servers))
+    return ice_servers
 
-    camera_track = None
-    if cfg["cam"] >= 0:
-        camera_track = CameraTrack(cfg["cam"], args.width, args.height, args.fps)
-        pc.addTrack(camera_track)
-    else:
-        log.info(f"Brazo '{name}' sin camara (indice -1).")
 
-    last_cmd_time = [time.time()]
-
-    @pc.on("datachannel")
-    def on_datachannel(channel):
-        log.info(f"DataChannel abierto: {channel.label}")
-
-        # Enviar telemetria del follower periodicamente
-        async def telemetry_loop():
-            while True:
-                try:
-                    obs = await asyncio.get_running_loop().run_in_executor(None, robot.get_observation)
-                    pos = {k: v for k, v in obs.items() if k.endswith(".pos")}
-                    if channel.readyState == "open":
-                        channel.send(json.dumps({"type": "telemetry", "data": pos}))
-                except Exception as e:
-                    log.error(f"Error de telemetria: {e}")
-                await asyncio.sleep(0.1)  # 10 Hz
-
-        asyncio.ensure_future(telemetry_loop())
-
-        @channel.on("message")
-        def on_message(message):
-            try:
-                msg = json.loads(message)
-                if msg.get("type") == "ping":
-                    # Eco inmediato para medir RTT en el navegador
-                    channel.send(json.dumps({"type": "pong", "t": msg.get("t")}))
-                elif msg.get("type") == "command":
-                    action = msg["data"]
-                    robot.send_action(action)
-                    last_cmd_time[0] = time.time()
-            except Exception as e:
-                log.error(f"Error procesando mensaje: {e}")
-
-    # --- Señalizacion: conectarse a la sala de este brazo en la PC maestra ---
+async def signaling_loop(pc, name, args, log):
+    """Conecta a la sala 'name' del servidor y procesa el handshake WebRTC."""
     async with ClientSession() as session:
         url = f"{args.signal_url}?room={name}&peer=follower"
         async with session.ws_connect(url) as ws:
@@ -181,6 +132,66 @@ async def run_arm(cfg: dict, args):
                     cand.sdpMLineIndex = c.get("sdpMLineIndex")
                     await pc.addIceCandidate(cand)
 
+
+# ---------------------------------------------------------------------------
+# Logica de UN brazo esclavo (robot + camara + comandos)
+# ---------------------------------------------------------------------------
+async def run_arm(cfg: dict, args):
+    name = cfg["name"]
+    log = logging.getLogger(f"follower[{name}]")
+
+    # Brazo follower SIN camara (la camara la maneja el track de video aparte,
+    # para no abrir el dispositivo dos veces).
+    robot = SO101Follower(SO101FollowerConfig(port=cfg["port"], id=cfg["id"], cameras={}))
+    log.info(f"Conectando brazo esclavo '{name}' en {cfg['port']} (usando calibracion existente)...")
+    robot.connect(calibrate=False)
+    log.info(f"Brazo esclavo '{name}' conectado.")
+
+    pc = RTCPeerConnection(RTCConfiguration(iceServers=make_ice_servers(args)))
+
+    camera_track = None
+    if cfg["cam"] >= 0:
+        camera_track = CameraTrack(cfg["cam"], args.width, args.height, args.fps)
+        pc.addTrack(camera_track)
+    else:
+        log.info(f"Brazo '{name}' sin camara (indice -1).")
+
+    last_cmd_time = [time.time()]
+
+    @pc.on("datachannel")
+    def on_datachannel(channel):
+        log.info(f"DataChannel abierto: {channel.label}")
+
+        # Enviar telemetria del follower periodicamente
+        async def telemetry_loop():
+            while True:
+                try:
+                    obs = await asyncio.get_running_loop().run_in_executor(None, robot.get_observation)
+                    pos = {k: v for k, v in obs.items() if k.endswith(".pos")}
+                    if channel.readyState == "open":
+                        channel.send(json.dumps({"type": "telemetry", "data": pos}))
+                except Exception as e:
+                    log.error(f"Error de telemetria: {e}")
+                await asyncio.sleep(0.1)  # 10 Hz
+
+        asyncio.ensure_future(telemetry_loop())
+
+        @channel.on("message")
+        def on_message(message):
+            try:
+                msg = json.loads(message)
+                if msg.get("type") == "ping":
+                    # Eco inmediato para medir RTT en el navegador
+                    channel.send(json.dumps({"type": "pong", "t": msg.get("t")}))
+                elif msg.get("type") == "command":
+                    action = msg["data"]
+                    robot.send_action(action)
+                    last_cmd_time[0] = time.time()
+            except Exception as e:
+                log.error(f"Error procesando mensaje: {e}")
+
+    await signaling_loop(pc, name, args, log)
+
     if camera_track is not None:
         camera_track.stop()
     await pc.close()
@@ -188,10 +199,42 @@ async def run_arm(cfg: dict, args):
 
 
 # ---------------------------------------------------------------------------
-# Logica principal: lanza una tarea por brazo
+# Logica de una CAMARA sola (solo video, sin brazo ni comandos)
+# ---------------------------------------------------------------------------
+async def run_camera(cfg: dict, args):
+    name = cfg["name"]
+    log = logging.getLogger(f"camera[{name}]")
+
+    pc = RTCPeerConnection(RTCConfiguration(iceServers=make_ice_servers(args)))
+    camera_track = CameraTrack(cfg["cam"], args.width, args.height, args.fps)
+    pc.addTrack(camera_track)
+    log.info(f"Camara de vista '{name}' (indice {cfg['cam']}) lista.")
+
+    @pc.on("datachannel")
+    def on_datachannel(channel):
+        # Solo respondemos pings para medir RTT; no hay robot ni telemetria.
+        @channel.on("message")
+        def on_message(message):
+            try:
+                msg = json.loads(message)
+                if msg.get("type") == "ping":
+                    channel.send(json.dumps({"type": "pong", "t": msg.get("t")}))
+            except Exception as e:
+                log.error(f"Error procesando mensaje: {e}")
+
+    await signaling_loop(pc, name, args, log)
+
+    camera_track.stop()
+    await pc.close()
+
+
+# ---------------------------------------------------------------------------
+# Logica principal: lanza una tarea por brazo y por camara
 # ---------------------------------------------------------------------------
 async def run(args):
     tasks = [asyncio.create_task(run_arm(cfg, args)) for cfg in args.arm]
+    if args.camera:
+        tasks += [asyncio.create_task(run_camera(cfg, args)) for cfg in args.camera]
     await asyncio.gather(*tasks)
 
 
@@ -205,6 +248,16 @@ def parse_arm(s: str) -> dict:
     return {"name": parts[0], "port": parts[1], "id": parts[2], "cam": int(parts[3])}
 
 
+def parse_camera(s: str) -> dict:
+    """Convierte 'nombre:indice_camara' en un dict (camara sin brazo)."""
+    parts = s.split(":")
+    if len(parts) != 2:
+        raise argparse.ArgumentTypeError(
+            f"--camera debe tener el formato nombre:indice_camara  (recibido: '{s}')"
+        )
+    return {"name": parts[0], "cam": int(parts[1])}
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -214,6 +267,14 @@ def main():
         type=parse_arm,
         metavar="nombre:puerto:id:cam",
         help="Brazo esclavo. Repetir para varios. Ej: --arm left:COM4:my_follower:1",
+    )
+    parser.add_argument(
+        "--camera",
+        action="append",
+        default=[],
+        type=parse_camera,
+        metavar="nombre:cam",
+        help="Camara de vista (solo video, sin brazo). Ej: --camera general:2",
     )
     parser.add_argument("--width", type=int, default=640)
     parser.add_argument("--height", type=int, default=480)
