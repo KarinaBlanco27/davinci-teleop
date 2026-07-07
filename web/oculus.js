@@ -85,6 +85,162 @@
     },
   });
 
+  // ------------------------------------------------------------------------
+  // MANOS (hand tracking del Quest, sin controles):
+  //  - Apunta con el dedo indice: un rayo sale de la mano hacia donde miras/apuntas.
+  //  - PINZA (indice+pulgar) sobre un boton  -> clic.
+  //  - PINZA sobre un panel -> lo agarras; mueve la mano para reubicarlo;
+  //    extiende/encoge el brazo para alejarlo/acercarlo.
+  //  - PINZA con AMBAS manos sobre el mismo panel -> separa/junta las manos para escalar.
+  // El rayo se traza desde la cabeza a traves de la punta del indice (tecnica
+  // "gaze-assisted pinch"), robusta ante la orientacion cambiante de la mano.
+  // ------------------------------------------------------------------------
+  const grabState = { left: null, right: null }; // mano -> {el, dist0, arm0, scale0}
+
+  AFRAME.registerComponent("hand-ray", {
+    schema: { hand: { default: "right" } },
+    init: function () {
+      this.tip = new THREE.Vector3();
+      this.head = new THREE.Vector3();
+      this.dir = new THREE.Vector3();
+      this.ray = new THREE.Raycaster();
+      this.ray.far = 12;
+      this.hovered = null;
+      this.pinching = false;
+
+      // Linea visible del rayo + cursor en el punto de impacto
+      const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
+      this.line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x2f81f7, transparent: true, opacity: 0.75 }));
+      this.line.visible = false;
+      this.cursor = new THREE.Mesh(
+        new THREE.SphereGeometry(0.012, 12, 12),
+        new THREE.MeshBasicMaterial({ color: 0x9ecbff })
+      );
+      this.cursor.visible = false;
+      this.el.sceneEl.object3D.add(this.line, this.cursor);
+
+      this.el.addEventListener("pinchstarted", (e) => this.onPinchStart(e));
+      this.el.addEventListener("pinchmoved", (e) => this.onPinchMove(e));
+      this.el.addEventListener("pinchended", () => this.onPinchEnd());
+    },
+
+    _updateTip: function (evPos) {
+      // Punta del indice: del evento de pinza o del tracking continuo
+      if (evPos) { this.tip.copy(evPos); return true; }
+      const htc = this.el.components["hand-tracking-controls"];
+      const t = htc && htc.indexTipPosition;
+      if (!t || (t.x === 0 && t.y === 0 && t.z === 0)) return false;
+      this.tip.copy(t);
+      return true;
+    },
+
+    _castFromHead: function (classes) {
+      const cam = this.el.sceneEl.camera;
+      if (!cam) return null;
+      cam.getWorldPosition(this.head);
+      this.dir.copy(this.tip).sub(this.head).normalize();
+      this.ray.set(this.head, this.dir);
+      const roots = Array.from(document.querySelectorAll(classes));
+      const hits = this.ray.intersectObjects(roots.map((el) => el.object3D), true);
+      if (!hits.length) return null;
+      let obj = hits[0].object;
+      while (obj) {
+        if (obj.el && obj.el.classList &&
+            (obj.el.classList.contains("clickable") || obj.el.classList.contains("grabbable"))) {
+          return { el: obj.el, point: hits[0].point, distance: hits[0].distance };
+        }
+        obj = obj.parent;
+      }
+      return null;
+    },
+
+    tick: function () {
+      if (this.pinching) return; // durante el agarre, la linea se apaga
+      if (!this._updateTip(null)) { this.line.visible = this.cursor.visible = false; return; }
+      const hit = this._castFromHead(".clickable, .grabbable");
+      const end = hit ? hit.point : this.dir.clone().multiplyScalar(5).add(this.head);
+      const pos = this.line.geometry.attributes.position;
+      pos.setXYZ(0, this.tip.x, this.tip.y, this.tip.z);
+      pos.setXYZ(1, end.x, end.y, end.z);
+      pos.needsUpdate = true;
+      this.line.visible = true;
+      this.cursor.visible = !!hit;
+      if (hit) this.cursor.position.copy(hit.point);
+      this.hovered = hit ? hit.el : null;
+    },
+
+    onPinchStart: function (e) {
+      this.pinching = true;
+      this.line.visible = this.cursor.visible = false;
+      if (!this._updateTip(e.detail && e.detail.position)) return;
+      const hit = this._castFromHead(".clickable, .grabbable") ||
+        (this.hovered ? { el: this.hovered } : null);
+      if (!hit) return;
+      if (hit.el.classList.contains("clickable")) { hit.el.emit("click"); return; }
+      // Agarrar panel
+      const cam = this.el.sceneEl.camera;
+      cam.getWorldPosition(this.head);
+      const panelPos = hit.el.object3D.getWorldPosition(new THREE.Vector3());
+      grabState[this.data.hand] = {
+        el: hit.el,
+        dist0: this.head.distanceTo(panelPos),
+        arm0: Math.max(this.head.distanceTo(this.tip), 0.05),
+        scale0: hit.el.object3D.scale.x,
+        handsDist0: null,
+      };
+      // Si la OTRA mano ya sostiene el mismo panel: entrar en modo escala
+      const other = grabState[this.data.hand === "left" ? "right" : "left"];
+      if (other && other.el === hit.el) {
+        const mine = grabState[this.data.hand];
+        other.handsDist0 = mine.handsDist0 = null; // se fija en el primer pinchmoved
+        other.scale0 = mine.scale0 = hit.el.object3D.scale.x;
+      }
+    },
+
+    onPinchMove: function (e) {
+      const g = grabState[this.data.hand];
+      if (!g || !this._updateTip(e.detail && e.detail.position)) return;
+      const otherHand = this.data.hand === "left" ? "right" : "left";
+      const other = grabState[otherHand];
+
+      // Modo ESCALA: ambas manos sobre el mismo panel
+      if (other && other.el === g.el) {
+        const otherTip = other.lastTip;
+        if (otherTip) {
+          const d = this.tip.distanceTo(otherTip);
+          if (g.handsDist0 == null) { g.handsDist0 = other.handsDist0 = d; }
+          const s = Math.min(3, Math.max(0.4, g.scale0 * (d / g.handsDist0)));
+          g.el.object3D.scale.set(s, s, s);
+        }
+        g.lastTip = (g.lastTip || new THREE.Vector3()).copy(this.tip);
+        return;
+      }
+      g.lastTip = (g.lastTip || new THREE.Vector3()).copy(this.tip);
+
+      // Modo MOVER: el panel sigue el rayo cabeza->mano; extension del brazo = distancia
+      const cam = this.el.sceneEl.camera;
+      cam.getWorldPosition(this.head);
+      this.dir.copy(this.tip).sub(this.head).normalize();
+      const arm = Math.max(this.head.distanceTo(this.tip), 0.05);
+      const dist = Math.min(8, Math.max(0.6, g.dist0 * (arm / g.arm0)));
+      g.el.object3D.position.copy(this.head).addScaledVector(this.dir, dist);
+      g.el.object3D.lookAt(this.head); // el panel queda de frente al operador
+    },
+
+    onPinchEnd: function () {
+      this.pinching = false;
+      const g = grabState[this.data.hand];
+      grabState[this.data.hand] = null;
+      // Si la otra mano sigue sosteniendo, resetea su referencia de escala
+      const other = grabState[this.data.hand === "left" ? "right" : "left"];
+      if (other && g && other.el === g.el) other.handsDist0 = null;
+    },
+
+    remove: function () {
+      this.el.sceneEl.object3D.remove(this.line, this.cursor);
+    },
+  });
+
   // Arrastre con mouse en escritorio (mover paneles) — clic de menú lo maneja el cursor.
   AFRAME.registerComponent("desktop-arrange", {
     init: function () {
@@ -242,6 +398,8 @@
     scene.setAttribute("vr-mode-ui", "enabled: true");
     scene.setAttribute("background", "color: #0b0e14");
     scene.setAttribute("renderer", "antialias: true; colorManagement: true");
+    // Pedir hand-tracking al iniciar la sesion WebXR (Quest lo activa al soltar los controles)
+    scene.setAttribute("webxr", "optionalFeatures: local-floor, hand-tracking");
     scene.setAttribute("desktop-arrange", "");
 
     const floor = document.createElement("a-entity");
@@ -295,6 +453,14 @@
     rig.appendChild(cam);
 
     ["left", "right"].forEach((hand) => {
+      // MANOS (hand tracking) — modo POR DEFECTO: el Quest las activa en cuanto
+      // los controles estan apagados o en reposo. Apuntar + pinza para todo.
+      const bare = document.createElement("a-entity");
+      bare.setAttribute("hand-tracking-controls", `hand: ${hand}; modelStyle: mesh; modelColor: #7c8aa0`);
+      bare.setAttribute("hand-ray", `hand: ${hand}`);
+      rig.appendChild(bare);
+
+      // Controles fisicos — fallback opcional: solo aparecen si tomas un control
       const hnd = document.createElement("a-entity");
       hnd.setAttribute("laser-controls", `hand: ${hand}`);
       hnd.setAttribute("raycaster", "objects: .grabbable, .clickable; far: 12");
