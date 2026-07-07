@@ -3,37 +3,90 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>Consola de Teleoperacion — SO-101 (da Vinci sim)</title>
+  <title>da Vinci Sim — Consola de Teleoperación SO-101</title>
   <link rel="stylesheet" href="style.css" />
+  <!-- A-Frame para el modo Oculus (WebXR). Solo se activa al entrar a modo VR. -->
+  <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
 </head>
 <body>
-  <header>
-    <h1>🔬 Consola de Teleoperacion Robotica</h1>
-    <div class="status-bar">
-      <span class="pill" id="pill-pos">Posiciones: <b>—</b></span>
-      <button id="btnConnect" class="btn-primary">Conectar</button>
-      <button id="btnDisconnect" class="btn-danger" disabled>Desconectar</button>
-      <label class="switch">
-        <input type="checkbox" id="chkSendCmds" checked />
-        <span>Enviar comandos</span>
-      </label>
+  <!-- ══ Barra superior global ══ -->
+  <header class="appbar">
+    <div class="brand">
+      <span class="brand-mark">🔬</span>
+      <div class="brand-text">
+        <strong>da Vinci Sim</strong>
+        <small>Teleoperación SO-101</small>
+      </div>
+    </div>
+
+    <nav class="tabs" id="mainTabs">
+      <button class="tab active" data-view="operate">Operar</button>
+      <button class="tab" data-view="evaluate">Evaluación</button>
+      <button class="tab" data-view="history">Historial</button>
+    </nav>
+
+    <div class="appbar-status">
+      <div class="conn-chips" id="connChips"></div>
+      <span class="badge muted" id="sessionBadge">○ Inactivo</span>
+      <button id="btnOculus" class="btn btn-vr">🥽 Oculus</button>
+      <button id="btnConnect" class="btn btn-primary">Conectar</button>
+      <button id="btnDisconnect" class="btn btn-ghost" disabled>Desconectar</button>
     </div>
   </header>
 
-  <main>
-    <!-- Cuadricula de videos (una por brazo) — la genera app.js -->
-    <section class="video-panel">
-      <div id="videoGrid" class="video-grid"></div>
+  <main class="views">
+    <!-- ══ Vista: OPERAR (teleoperación) ══ -->
+    <section class="view active" id="view-operate">
+      <div class="operate-layout">
+        <section class="video-panel">
+          <div id="videoGrid" class="video-grid"></div>
+        </section>
+
+        <aside class="side-panel">
+          <div class="side-head">
+            <h3>Telemetría</h3>
+            <label class="switch">
+              <input type="checkbox" id="chkSendCmds" checked />
+              <span>Enviar comandos</span>
+            </label>
+          </div>
+          <div class="side-sub">Lectura de maestros: <span id="posState">—</span></div>
+          <div id="telemetryArms"></div>
+
+          <h3 class="mt">Registro</h3>
+          <div id="log" class="log"></div>
+        </aside>
+      </div>
     </section>
 
-    <!-- Telemetria por brazo + registro -->
-    <aside class="telemetry-panel">
-      <div id="telemetryArms"></div>
-      <h2>Registro</h2>
-      <div id="log" class="log"></div>
-    </aside>
+    <!-- ══ Vista: EVALUACIÓN (la genera session.js) ══ -->
+    <section class="view" id="view-evaluate"></section>
+
+    <!-- ══ Vista: HISTORIAL (la genera history.js) ══ -->
+    <section class="view" id="view-history"></section>
   </main>
 
+  <!-- ══ Overlay Modo Oculus (WebXR / A-Frame) ══ -->
+  <div id="oculusOverlay" class="oculus-overlay hidden">
+    <div id="oculusScene"></div>
+    <div class="oculus-toolbar">
+      <button id="btnExitOculus" class="oc-btn oc-exit">✕ Salir</button>
+      <button id="btnResetPanels" class="oc-btn">⟲ Reordenar paneles</button>
+      <span class="oculus-hint">
+        En el visor pulsa <b>«Enter VR»</b> · <b>Gatillo</b> agarra y mueve un panel ·
+        <b>Stick</b> acerca/aleja · <b>X/A</b> reordena. En escritorio: arrastra con el mouse.
+      </span>
+    </div>
+  </div>
+
+  <!-- Contenedor de notificaciones -->
+  <div id="toast" class="toast"></div>
+
+  <script src="core.js"></script>
+  <script src="teleop.js"></script>
+  <script src="session.js"></script>
+  <script src="history.js"></script>
   <script src="app.js"></script>
+  <script src="oculus.js"></script>
 </body>
 </html>

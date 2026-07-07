@@ -27,6 +27,7 @@ import asyncio
 import json
 import logging
 import time
+from pathlib import Path
 
 import cv2
 from aiohttp import ClientSession, WSMsgType
@@ -38,13 +39,25 @@ from lerobot.robots.so101_follower import SO101Follower, SO101FollowerConfig
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("follower_webrtc")
 
+# --- Motor de evaluacion (vision + telemetria). Opcional: si falta algo, la
+# teleoperacion sigue funcionando sin metricas. ---
+try:
+    from vision.engine import MetricsEngine
+
+    ENGINE = MetricsEngine.load(Path(__file__).parent / "vision_config.json")
+    logger.info("Motor de evaluacion (vision) cargado.")
+except Exception as e:  # deps faltantes, config rota, etc.
+    ENGINE = None
+    logger.warning(f"Motor de evaluacion no disponible ({e}). Teleoperacion normal.")
+
 
 # ---------------------------------------------------------------------------
 # Track de video: lee la camara con OpenCV y la entrega a WebRTC
 # ---------------------------------------------------------------------------
 class CameraTrack(VideoStreamTrack):
-    def __init__(self, index, width, height, fps):
+    def __init__(self, index, width, height, fps, name=None):
         super().__init__()
+        self.name = name  # canal ("left", "general1", ...) para el motor de vision
         # En Windows CAP_DSHOW suele ser mas estable
         self.cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, width)
@@ -62,6 +75,9 @@ class CameraTrack(VideoStreamTrack):
             import numpy as np
 
             frame = np.zeros((480, 640, 3), dtype="uint8")
+        elif ENGINE is not None and self.name:
+            # Copia barata de referencia; el analisis corre en otro hilo
+            ENGINE.offer_frame(self.name, frame)
         video_frame = VideoFrame.from_ndarray(frame, format="bgr24")
         video_frame.pts = pts
         video_frame.time_base = time_base
@@ -151,7 +167,7 @@ async def run_arm(cfg: dict, args):
 
     camera_track = None
     if cfg["cam"] >= 0:
-        camera_track = CameraTrack(cfg["cam"], args.width, args.height, args.fps)
+        camera_track = CameraTrack(cfg["cam"], args.width, args.height, args.fps, name=name)
         pc.addTrack(camera_track)
     else:
         log.info(f"Brazo '{name}' sin camara (indice -1).")
@@ -162,14 +178,22 @@ async def run_arm(cfg: dict, args):
     def on_datachannel(channel):
         log.info(f"DataChannel abierto: {channel.label}")
 
-        # Enviar telemetria del follower periodicamente
+        # Telemetria a 10 Hz + metricas parciales de la evaluacion a ~1 Hz
         async def telemetry_loop():
+            tick = 0
             while True:
                 try:
                     obs = await asyncio.get_running_loop().run_in_executor(None, robot.get_observation)
                     pos = {k: v for k, v in obs.items() if k.endswith(".pos")}
+                    if ENGINE is not None:
+                        ENGINE.ingest_telemetry(name, pos)
                     if channel.readyState == "open":
                         channel.send(json.dumps({"type": "telemetry", "data": pos}))
+                        tick += 1
+                        if ENGINE is not None and tick % 10 == 0:
+                            snap = ENGINE.live_snapshot()
+                            if snap:
+                                channel.send(json.dumps({"type": "metrics_live", "data": snap}))
                 except Exception as e:
                     log.error(f"Error de telemetria: {e}")
                 await asyncio.sleep(0.1)  # 10 Hz
@@ -187,6 +211,10 @@ async def run_arm(cfg: dict, args):
                     action = msg["data"]
                     robot.send_action(action)
                     last_cmd_time[0] = time.time()
+                elif msg.get("type") == "session" and ENGINE is not None:
+                    reply = ENGINE.handle_session(msg)
+                    if reply and channel.readyState == "open":
+                        channel.send(json.dumps(reply))
             except Exception as e:
                 log.error(f"Error procesando mensaje: {e}")
 
@@ -206,19 +234,23 @@ async def run_camera(cfg: dict, args):
     log = logging.getLogger(f"camera[{name}]")
 
     pc = RTCPeerConnection(RTCConfiguration(iceServers=make_ice_servers(args)))
-    camera_track = CameraTrack(cfg["cam"], args.width, args.height, args.fps)
+    camera_track = CameraTrack(cfg["cam"], args.width, args.height, args.fps, name=name)
     pc.addTrack(camera_track)
     log.info(f"Camara de vista '{name}' (indice {cfg['cam']}) lista.")
 
     @pc.on("datachannel")
     def on_datachannel(channel):
-        # Solo respondemos pings para medir RTT; no hay robot ni telemetria.
+        # Pings para RTT + mensajes de sesion (inicio/fin de evaluacion).
         @channel.on("message")
         def on_message(message):
             try:
                 msg = json.loads(message)
                 if msg.get("type") == "ping":
                     channel.send(json.dumps({"type": "pong", "t": msg.get("t")}))
+                elif msg.get("type") == "session" and ENGINE is not None:
+                    reply = ENGINE.handle_session(msg)
+                    if reply and channel.readyState == "open":
+                        channel.send(json.dumps(reply))
             except Exception as e:
                 log.error(f"Error procesando mensaje: {e}")
 

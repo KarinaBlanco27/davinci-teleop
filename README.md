@@ -49,28 +49,46 @@ ipconfig    # busca "Direccion IPv4" del adaptador WiFi, ej. 192.168.10.104
 ```
 
 ### PC ESCLAVO
+El sistema usa **4 cámaras**: una por brazo (`--arm ...:indice`) y dos generales
+(`--camera nombre:indice`):
 ```powershell
 python examples\davinci_sim\follower_webrtc.py ^
-    --arm left:COM4:my_awesome_follower_arm:1 ^
-    --arm right:COM5:my_second_follower_arm:2 ^
+    --arm left:COM4:follower_left:3 ^
+    --arm right:COM5:follower_right:1 ^
+    --camera general1:2 ^
+    --camera general2:0 ^
     --signal_url=ws://192.168.10.104:8090/signal
 ```
-Cada `--arm` es `nombre:puerto:id:indice_camara`. Usa `-1` como indice si un brazo no
-tiene camara. **Cada brazo necesita su propia camara** (no se puede abrir la misma dos veces).
+- `--arm` es `nombre:puerto:id:indice_camara` (cámara del brazo). Usa `-1` si un brazo no tiene cámara.
+- `--camera` es `nombre:indice_camara` (cámara general, sin brazo).
+- **Cada cámara necesita su propio índice** (no se puede abrir la misma dos veces).
+- Los nombres de las cámaras generales (`general1`, `general2`) deben coincidir con la
+  lista `VIEWS` de `web/core.js`.
 
 ### En la consola web
-Pulsa **«Conectar»**. Veras el video y la telemetria de ambos brazos (left y right).
+Pulsa **«Conectar»**. Veras las 4 cámaras y la telemetria de ambos brazos.
 Al mover cada brazo maestro, su esclavo correspondiente lo replica.
+
+### Modo Oculus (operación en VR)
+Pulsa **«🥽 Oculus»**. Dentro del entorno VR el operador puede: seleccionar la actividad
+(peg transfer, etc.), acomodar las cámaras (gatillo para agarrar, stick para acercar/alejar)
+y pulsar **«Iniciar sesión»**. Un HUD muestra la tarea, el cronómetro y **«Finalizar»**.
 
 ---
 
-## 3. Añadir o quitar brazos
+## 3. Añadir o quitar brazos / cámaras
 
-Para usar 1, 3 o mas brazos, ajusta en los **tres** lugares (los nombres deben coincidir):
+Para cambiar el número de brazos o cámaras generales, ajusta en los lugares
+correspondientes (los nombres deben coincidir en todos):
 
+**Brazos:**
 1. `leader_bridge.py`: un `--arm nombre:puerto:id` por brazo
 2. `follower_webrtc.py`: un `--arm nombre:puerto:id:cam` por brazo
-3. `web/app.js`: la primera linea `const ARMS = ["left", "right"];`
+3. `web/core.js`: la línea `const ARMS = ["left", "right"];`
+
+**Cámaras generales (sin brazo):**
+1. `follower_webrtc.py`: un `--camera nombre:cam` por cámara
+2. `web/core.js`: la línea `const VIEWS = ["general1", "general2"];`
 
 ---
 
@@ -118,11 +136,52 @@ checkbox **«Enviar comandos»** corta el envio a TODOS los brazos sin cerrar el
 
 ---
 
+## 8. Evaluacion automatica (Peg Transfer) — modulo de vision
+
+El paquete `vision/` corre DENTRO de `follower_webrtc.py` (PC esclava) sin afectar
+la teleoperacion: el analisis va en un hilo aparte a ~12 Hz.
+
+**Como funciona:** al pulsar «Iniciar sesion» (vista Evaluacion o Modo Oculus), el
+navegador avisa al esclavo por el DataChannel. El esclavo acumula telemetria de ambos
+brazos (cinematica directa → trayectoria 3D del efector) y procesa las camaras
+generales: la **cenital** (`general1`) da la posicion XY de los aros (color HSV +
+homografia pixel→cm) y la **lateral** (`general2`) la altura Z. Una maquina de estados
+detecta pickup → cruce → colocacion, y cuenta transferencias y errores (caidas,
+arrastres, colocacion fuera de clavija). Al finalizar, el esclavo calcula y envia:
+
+| Metrica | Fuente |
+|---|---|
+| Tiempo de finalizacion | reloj de sesion |
+| Economia de movimiento (%) | telemetria (recta/recorrido por segmento) |
+| Longitud de trayectoria (m) | telemetria (cinematica directa) |
+| Suavidad /100 | telemetria (LDLJ, anti-temblor) |
+| Coordinacion bimanual (%) | telemetria (balance + correlacion de velocidad) |
+| Errores | vision (maquina de estados) |
+
+Score global = ponderado (tiempo 20 · economia 20 · suavidad 20 · bimanual 15 ·
+errores 25; ajustable en `vision_config.json > weights`).
+
+**Calibracion (una vez, en la PC esclava, con el follower detenido):**
+```powershell
+cd examples\davinci_sim
+python -m vision.calibrate --top_index 2 --side_index 0 --width_cm 30 --height_cm 20 --ref_height_cm 5
+```
+Pide marcar las 4 esquinas del tablero, las 6 clavijas y la escala vertical; guarda
+`vision_config.json`. Sin calibrar, las metricas de telemetria funcionan igual y las
+de vision quedan aproximadas. Los aros deben ser de un color vivo (por defecto rojo;
+rangos HSV ajustables en `vision_config.json > hsv`).
+
+---
+
 ## Archivos
 
 | Archivo | Donde corre | Funcion |
 |---|---|---|
 | `leader_bridge.py` | PC maestro | Lee los brazos maestros, sirve la web y la señalizacion (salas) |
-| `follower_webrtc.py` | PC esclavo | Un peer WebRTC por brazo: camara → video, comandos → brazo |
-| `web/index.html` · `app.js` · `style.css` | navegador | Consola del operador (multi-brazo) |
+| `follower_webrtc.py` | PC esclavo | Un peer WebRTC por brazo/camara + motor de evaluacion |
+| `vision/engine.py` | PC esclavo | Orquesta la evaluacion (frames + telemetria → metricas) |
+| `vision/detector.py` · `events.py` | PC esclavo | Deteccion de aros por color, tracking y maquina de estados |
+| `vision/kinematics.py` · `metrics.py` | PC esclavo | Cinematica directa SO-101, metricas y score |
+| `vision/calibrate.py` | PC esclavo | Calibracion de camaras (homografia + escala Z) |
+| `web/` (core/teleop/session/history/oculus) | navegador | Consola del operador (multi-brazo, evaluacion, VR) |
 | `follower_host.py` · `leader_client.py` | (version previa ZMQ, solo LAN, 1 brazo) | Alternativa sin WebRTC |

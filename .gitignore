@@ -1,0 +1,10 @@
+# Bytecode de Python
+__pycache__/
+*.pyc
+
+# Calibracion local de cada PC (se genera con vision/calibrate.py)
+vision_config.json
+calib_*.png
+
+# Capturas de prueba de camaras
+cam_*.png

@@ -1,0 +1,123 @@
+"""Deteccion de aros por color (HSV) y tracking simple por vecino mas cercano.
+
+- Camara CENITAL: posiciones XY de los aros en cm (via homografia pixel->cm).
+- Camara LATERAL: altura Z (cm) del aro mas alto sobre la mesa (asume que solo
+  un aro esta en el aire a la vez, como en peg transfer estandar).
+"""
+
+import numpy as np
+
+import cv2
+
+
+class ColorRingDetector:
+    def __init__(self, cfg: dict):
+        c = cfg.get("hsv", {})
+        self.lo1 = np.array(c.get("lower", [0, 120, 80]), dtype=np.uint8)
+        self.hi1 = np.array(c.get("upper", [12, 255, 255]), dtype=np.uint8)
+        self.lo2 = np.array(c.get("lower2", [170, 120, 80]), dtype=np.uint8)
+        self.hi2 = np.array(c.get("upper2", [180, 255, 255]), dtype=np.uint8)
+        self.min_area = cfg.get("min_ring_area_px", 150)
+
+    def detect(self, bgr) -> list:
+        """Devuelve [(cx_px, cy_px, area_px), ...] de los blobs color-aro."""
+        hsv = cv2.cvtColor(bgr, cv2.COLOR_BGR2HSV)
+        mask = cv2.inRange(hsv, self.lo1, self.hi1) | cv2.inRange(hsv, self.lo2, self.hi2)
+        mask = cv2.morphologyEx(mask, cv2.MORPH_OPEN, np.ones((3, 3), np.uint8))
+        contours, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        out = []
+        for c in contours:
+            a = cv2.contourArea(c)
+            if a < self.min_area:
+                continue
+            m = cv2.moments(c)
+            if m["m00"] == 0:
+                continue
+            out.append((m["m10"] / m["m00"], m["m01"] / m["m00"], a))
+        return out
+
+
+class TopView:
+    """Transforma detecciones de la camara cenital a coordenadas del tablero (cm)."""
+
+    def __init__(self, cfg: dict):
+        H = cfg.get("homography")
+        self.H = np.asarray(H, dtype=np.float64) if H else None
+        self.calibrated = self.H is not None
+        # Fallback sin calibrar: escala fija px->cm (aproximada) solo para no romper
+        self.fallback_px_per_cm = 20.0
+
+    def to_cm(self, px_points: list) -> list:
+        if not px_points:
+            return []
+        pts = np.array([[p[0], p[1]] for p in px_points], dtype=np.float64).reshape(-1, 1, 2)
+        if self.calibrated:
+            out = cv2.perspectiveTransform(pts, self.H).reshape(-1, 2)
+        else:
+            out = pts.reshape(-1, 2) / self.fallback_px_per_cm
+        return [tuple(p) for p in out]
+
+
+class SideView:
+    """Estima la altura Z (cm) del aro mas alto visible en la camara lateral."""
+
+    def __init__(self, cfg: dict):
+        side = cfg.get("side", {})
+        self.table_y = side.get("table_y_px")
+        self.px_per_cm = side.get("px_per_cm")
+        self.calibrated = self.table_y is not None and self.px_per_cm
+
+    def height_cm(self, px_points: list) -> float | None:
+        if not px_points:
+            return None
+        y_top = min(p[1] for p in px_points)  # menor y = mas alto en la imagen
+        if self.calibrated:
+            return max(0.0, (self.table_y - y_top) / self.px_per_cm)
+        return None  # sin calibracion lateral no se estima Z
+
+
+class RingTracker:
+    """Tracking por vecino mas cercano con tolerancia a oclusiones breves."""
+
+    MATCH_CM = 5.0     # distancia maxima para asociar una deteccion a un track
+    LOST_SEC = 1.5     # tiempo sin ver un track antes de descartarlo
+
+    def __init__(self, n_rings: int):
+        self.n = n_rings
+        self.tracks = {}   # id -> {"xy": (x,y), "t": t, "prev": (x,y), "prev_t": t}
+        self._next = 0
+
+    def update(self, points_cm: list, t: float) -> dict:
+        unmatched = list(points_cm)
+        # asociar cada track a su deteccion mas cercana
+        for tid, tr in list(self.tracks.items()):
+            if not unmatched:
+                break
+            d = [np.hypot(p[0] - tr["xy"][0], p[1] - tr["xy"][1]) for p in unmatched]
+            i = int(np.argmin(d))
+            if d[i] <= self.MATCH_CM:
+                p = unmatched.pop(i)
+                tr["prev"], tr["prev_t"] = tr["xy"], tr["t"]
+                tr["xy"], tr["t"] = (p[0], p[1]), t
+        # crear tracks nuevos (hasta n_rings)
+        for p in unmatched:
+            if len(self.tracks) >= self.n:
+                break
+            self.tracks[self._next] = {"xy": (p[0], p[1]), "t": t, "prev": (p[0], p[1]), "prev_t": t}
+            self._next += 1
+        # descartar tracks perdidos
+        for tid in [k for k, tr in self.tracks.items() if t - tr["t"] > self.LOST_SEC]:
+            del self.tracks[tid]
+        return self.tracks
+
+    def most_active(self, t: float):
+        """(id, track) del aro con mayor velocidad reciente, o None."""
+        best, best_v = None, 0.0
+        for tid, tr in self.tracks.items():
+            dt = tr["t"] - tr["prev_t"]
+            if dt <= 0 or t - tr["t"] > 0.5:
+                continue
+            v = np.hypot(tr["xy"][0] - tr["prev"][0], tr["xy"][1] - tr["prev"][1]) / dt
+            if v > best_v:
+                best, best_v = (tid, tr), v
+        return best
