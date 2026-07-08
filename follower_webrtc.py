@@ -140,17 +140,32 @@ def build_arm_pc(robot, source, name, args, log) -> RTCPeerConnection:
     if source is not None:
         pc.addTrack(CameraTrack(source, name=name))
 
+    # El puerto serial NO es thread-safe: un unico candado serializa lectura
+    # (telemetria) y escritura (comandos) para evitar "Port is in use!".
+    io_lock = threading.Lock()
+    latest = {"action": None}  # ultima accion recibida (la aplica el bucle de escritura)
+
     @pc.on("datachannel")
     def on_datachannel(channel):
         log.info(f"DataChannel abierto: {channel.label}")
+        loop = asyncio.get_running_loop()
+        alive = lambda: channel.readyState not in ("closed", "closing")
 
-        # Telemetria a 10 Hz + metricas parciales (~1 Hz). Termina si el canal muere.
+        def read_positions():
+            with io_lock:
+                obs = robot.get_observation()
+            return {k: v for k, v in obs.items() if k.endswith(".pos")}
+
+        def write_action(action):
+            with io_lock:
+                robot.send_action(action)
+
+        # Telemetria a 10 Hz + metricas parciales (~1 Hz)
         async def telemetry_loop():
             tick = 0
-            while channel.readyState not in ("closed", "closing"):
+            while alive():
                 try:
-                    obs = await asyncio.get_running_loop().run_in_executor(None, robot.get_observation)
-                    pos = {k: v for k, v in obs.items() if k.endswith(".pos")}
+                    pos = await loop.run_in_executor(None, read_positions)
                     if ENGINE is not None:
                         ENGINE.ingest_telemetry(name, pos)
                     if channel.readyState == "open":
@@ -165,7 +180,20 @@ def build_arm_pc(robot, source, name, args, log) -> RTCPeerConnection:
                 await asyncio.sleep(0.1)
             log.info("Bucle de telemetria terminado (canal cerrado).")
 
+        # Escritura de comandos a ~50 Hz: aplica SIEMPRE la ultima accion recibida.
+        # Desacopla la recepcion (on_message) del acceso serial y lo serializa.
+        async def command_loop():
+            while alive():
+                action = latest["action"]
+                if action is not None:
+                    try:
+                        await loop.run_in_executor(None, write_action, action)
+                    except Exception as e:
+                        log.error(f"Error aplicando comando: {e}")
+                await asyncio.sleep(0.02)
+
         asyncio.ensure_future(telemetry_loop())
+        asyncio.ensure_future(command_loop())
 
         @channel.on("message")
         def on_message(message):
@@ -174,7 +202,7 @@ def build_arm_pc(robot, source, name, args, log) -> RTCPeerConnection:
                 if handle_common_message(msg, channel, log):
                     return
                 if msg.get("type") == "command":
-                    robot.send_action(msg["data"])
+                    latest["action"] = msg["data"]  # solo guardar; el bucle lo aplica
             except Exception as e:
                 log.error(f"Error procesando mensaje: {e}")
 
