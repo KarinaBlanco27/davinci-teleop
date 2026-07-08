@@ -30,8 +30,8 @@
         type: "session", action: "start",
         id: this.active.id, task: taskId, targetSec: task.targetSec,
       });
-      if (!sent) App.toast("Sin conexión con el esclavo: no habrá métricas automáticas.", "warn");
-      App.toast(`Sesión iniciada: ${task.label}`, "ok");
+      if (!sent) App.toast("No link to the slave: automatic metrics won't be recorded.", "warn");
+      App.toast(`Session started: ${task.label}`, "ok");
       return this.active;
     },
 
@@ -53,7 +53,7 @@
       App.status.setSession("inactive");
       App.bus.emit("session-state", "inactive");
       App.bus.emit("open-session", id);
-      App.toast(status === "completed" ? "Sesión guardada." : "Sesión abortada y guardada.",
+      App.toast(status === "completed" ? "Session saved." : "Session aborted and saved.",
         status === "completed" ? "ok" : "warn");
       return id;
     },
@@ -96,7 +96,7 @@
       if (d.score && d.score.total != null) s.score = d.score;
       if (Array.isArray(d.events) && d.events.length) s.events = d.events;
       App.store.save(s);
-      App.toast("Métricas de la evaluación recibidas.", "ok");
+      App.toast("Evaluation metrics received.", "ok");
     });
   }
 
@@ -114,7 +114,7 @@
 
     const operatorInput = h("input", {
       class: "field", id: "operatorName", type: "text",
-      placeholder: "Nombre del operador", value: lastOperator,
+      placeholder: "Operator name", value: lastOperator,
     });
 
     const taskCards = h("div", { class: "task-grid" });
@@ -133,36 +133,36 @@
           h("h4", {}, t.label),
           h("p", {}, t.desc),
           h("div", { class: "task-meta" },
-            h("span", {}, `🎥 ${t.cameras} cámaras`),
-            h("span", {}, `⏱ objetivo ${Math.round(t.targetSec / 60)} min`)))));
+            h("span", {}, `🎥 ${t.cameras} cameras`),
+            h("span", {}, `⏱ target ${Math.round(t.targetSec / 60)} min`)))));
     });
 
     const startBtn = h("button", {
       class: "btn btn-primary btn-lg", disabled: true,
       onClick: () => {
-        const operator = operatorInput.value.trim() || "Invitado";
+        const operator = operatorInput.value.trim() || "Guest";
         localStorage.setItem("davinci_last_operator", operator);
         api.start(operator, selectedTask);
         render();
       },
-    }, "▶  Iniciar sesión de evaluación");
+    }, "▶  Start evaluation session");
 
     const connOk = App.status.connection === "connected";
     const connWarn = connOk
-      ? h("div", { class: "notice ok" }, "✓ Brazos conectados y listos.")
+      ? h("div", { class: "notice ok" }, "✓ Arms connected and ready.")
       : h("div", { class: "notice warn" },
-          "⚠ Los brazos no están conectados. Puedes configurar la sesión, pero conéctalos antes de iniciar para registrar la ejecución.");
+          "⚠ The arms are not connected. You can set up the session, but connect them before starting to record the run.");
 
     return h("div", { class: "view-inner" },
       h("header", { class: "view-head" },
-        h("h2", {}, "Evaluación de habilidades"),
-        h("p", { class: "sub" }, "Selecciona un circuito, identifica al operador e inicia la sesión. Las métricas se calculan automáticamente en la PC esclava (visión + telemetría). También puedes iniciar la sesión desde el Modo Oculus.")),
+        h("h2", {}, "Skills assessment"),
+        h("p", { class: "sub" }, "Pick a circuit, identify the operator and start the session. Metrics are computed automatically on the slave PC (vision + telemetry). You can also start the session from Oculus Mode.")),
       connWarn,
       h("div", { class: "form-row" },
-        h("label", { class: "form-label" }, "Operador"),
+        h("label", { class: "form-label" }, "Operator"),
         operatorInput),
       h("div", { class: "form-row" },
-        h("label", { class: "form-label" }, "Circuito de tarea"),
+        h("label", { class: "form-label" }, "Task circuit"),
         taskCards),
       h("div", { class: "form-actions" }, startBtn));
   }
@@ -173,12 +173,12 @@
     const task = App.taskById(s.task);
 
     const cams = h("div", { class: "cam-slots" },
-      camSlot("left", "Cámara 1 · Izquierda"),
-      camSlot("right", "Cámara 2 · Derecha"));
+      camSlot("left", "Camera 1 · Left"),
+      camSlot("right", "Camera 2 · Right"));
 
     const metrics = h("div", { class: "metrics-live" },
       h("div", { class: "metric" },
-        h("span", { class: "metric-label" }, "Transferencias completadas"),
+        h("span", { class: "metric-label" }, "Completed transfers"),
         h("span", { class: "metric-val", id: "live-transfers" }, "0")),
       ...App.METRICS.map((m) =>
         h("div", { class: "metric" },
@@ -187,31 +187,31 @@
 
     const notes = h("textarea", {
       class: "field", id: "sessNotes", rows: "2",
-      placeholder: "Anotaciones del evaluador (opcional)…",
+      placeholder: "Evaluator notes (optional)…",
     });
 
     return h("div", { class: "view-inner" },
       h("header", { class: "view-head session-head" },
         h("div", {},
-          h("span", { class: "badge live" }, "● GRABANDO"),
+          h("span", { class: "badge live" }, "● RECORDING"),
           h("h2", {}, task.icon + "  " + task.label),
-          h("p", { class: "sub" }, "Operador: " + s.operator)),
+          h("p", { class: "sub" }, "Operator: " + s.operator)),
         h("div", { class: "session-timer" },
-          h("span", { class: "timer-label" }, "Tiempo"),
+          h("span", { class: "timer-label" }, "Time"),
           h("span", { class: "timer", id: "sessTimer" }, App.fmtDur(Date.now() - s.startedAt)))),
       h("div", { class: "session-grid" },
         h("div", { class: "session-main" }, cams),
         h("aside", { class: "session-side" },
-          h("h3", {}, "Métricas en vivo"),
-          h("div", { class: "notice muted small" }, "Calculadas por el módulo de visión en la PC esclava (~1 Hz)."),
+          h("h3", {}, "Live metrics"),
+          h("div", { class: "notice muted small" }, "Computed by the vision module on the slave PC (~1 Hz)."),
           metrics,
-          h("h3", {}, "Notas"),
+          h("h3", {}, "Notes"),
           notes)),
       h("div", { class: "form-actions between" },
         h("div", { class: "row-gap" }),
         h("div", { class: "row-gap" },
-          h("button", { class: "btn btn-ghost danger", onClick: () => finish2D("aborted") }, "Abortar"),
-          h("button", { class: "btn btn-primary", onClick: () => finish2D("completed") }, "■  Finalizar"))));
+          h("button", { class: "btn btn-ghost danger", onClick: () => finish2D("aborted") }, "Abort"),
+          h("button", { class: "btn btn-primary", onClick: () => finish2D("completed") }, "■  Finish"))));
   }
 
   function camSlot(channel, label) {
@@ -226,8 +226,8 @@
     } else {
       inner = h("div", { class: "cam-ph" },
         h("span", { class: "cam-ph-icon" }, "🎥"),
-        h("span", {}, "Sin video"),
-        h("small", {}, "conecta los brazos para ver el feed"));
+        h("span", {}, "No video"),
+        h("small", {}, "connect the arms to see the feed"));
     }
     return h("div", { class: "cam-slot" }, inner, h("div", { class: "cam-caption" }, label));
   }
@@ -235,7 +235,7 @@
   function finish2D(status) {
     const s = api.get();
     if (!s) return;
-    if (status === "aborted" && !confirm("¿Abortar la sesión? Se guardará como incompleta.")) return;
+    if (status === "aborted" && !confirm("Abort the session? It will be saved as incomplete.")) return;
     const notesEl = $("sessNotes");
     if (notesEl) s.notes = notesEl.value.trim();
     api.finish(status);

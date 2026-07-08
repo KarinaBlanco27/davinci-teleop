@@ -16,8 +16,8 @@ const ALL = [...ARMS, ...VIEWS];
 const hasRobot = (name) => ARMS.includes(name);
 
 // Etiquetas legibles por canal (los nombres internos = salas de señalizacion)
-App.LABELS = { left: "Brazo Izq.", right: "Brazo Der.", general1: "General 1", general2: "General 2" };
-App.SHORT = { left: "Izq", right: "Der", general1: "Gen 1", general2: "Gen 2" };
+App.LABELS = { left: "Left Arm", right: "Right Arm", general1: "General 1", general2: "General 2" };
+App.SHORT = { left: "L", right: "R", general1: "Gen 1", general2: "Gen 2" };
 App.label = (name) => App.LABELS[name] || (name.charAt(0).toUpperCase() + name.slice(1));
 App.shortLabel = (name) => App.SHORT[name] || App.label(name);
 const MOTORS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"];
@@ -80,7 +80,7 @@ App.fmtDur = (ms) => {
   return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
 };
 App.fmtDate = (ts) =>
-  new Date(ts).toLocaleString("es-MX", { dateStyle: "medium", timeStyle: "short" });
+  new Date(ts).toLocaleString("en-US", { dateStyle: "medium", timeStyle: "short" });
 
 /* ---------------------------------------------------------------------------
  * Bus de eventos simple (pub/sub)
@@ -149,7 +149,7 @@ App.safety = {
     this.estop = on;
     App.bus.emit("estop", on);
     App.bus.emit("safety", this.snapshot());
-    App.toast(on ? "⛔ PARO DE EMERGENCIA — envío de comandos detenido" : "Comandos reanudados",
+    App.toast(on ? "⛔ EMERGENCY STOP — command output halted" : "Commands resumed",
       on ? "danger" : "ok");
   },
   toggleEstop() { this.setEstop(!this.estop); },
@@ -175,7 +175,7 @@ function renderBadges() {
   const sb = $("sessionBadge");
   if (sb) {
     const active = App.status.session === "active";
-    sb.textContent = active ? "● En sesión" : "○ Inactivo";
+    sb.textContent = active ? "● In session" : "○ Idle";
     sb.className = "badge " + (active ? "ok" : "muted");
   }
   const c = App.status.connection;
@@ -184,7 +184,8 @@ function renderBadges() {
     const busy = c === "connected" || c === "connecting";
     bc.disabled = busy;
     bd.disabled = !busy;
-    bc.textContent = c === "connecting" ? "Conectando…" : "Conectar";
+    // Conserva el icono; solo cambia la etiqueta de texto del boton Conectar
+    bc.lastChild.textContent = c === "connecting" ? "Connecting…" : "Connect";
   }
 }
 
@@ -238,7 +239,7 @@ App.mountIcons = (root) => {
 
 /** Titulo de la pestaña del navegador, reactivo al estado de sesion. */
 App.setTitle = (recording) => {
-  document.title = (recording ? "● Grabando — " : "") + "da Vinci Sim";
+  document.title = (recording ? "● Recording — " : "") + "da Vinci Sim";
 };
 
 /* ---------------------------------------------------------------------------
@@ -270,15 +271,15 @@ App.router = {
 App.TASKS = [
   {
     id: "peg_transfer", label: "Peg Transfer", icon: "🔺", cameras: 2, targetSec: 300,
-    desc: "Transferir aros entre postes alternando ambos brazos. Evalúa coordinación bimanual, precisión y economía de movimiento.",
+    desc: "Transfer rings between pegs alternating both arms. Assesses bimanual coordination, precision and economy of motion.",
   },
   {
-    id: "precision_cut", label: "Corte de precisión", icon: "✂️", cameras: 2, targetSec: 240,
-    desc: "Seguir y cortar una trayectoria marcada sin salirse del margen. Evalúa control fino y estabilidad.",
+    id: "precision_cut", label: "Precision Cutting", icon: "✂️", cameras: 2, targetSec: 240,
+    desc: "Follow and cut a marked path without straying off the margin. Assesses fine control and stability.",
   },
   {
-    id: "suture", label: "Sutura simple", icon: "🧵", cameras: 2, targetSec: 420,
-    desc: "Pasar el hilo por los puntos objetivo en orden. Evalúa destreza, planeación y manejo de profundidad.",
+    id: "suture", label: "Simple Suture", icon: "🧵", cameras: 2, targetSec: 420,
+    desc: "Pass the thread through the target points in order. Assesses dexterity, planning and depth handling.",
   },
 ];
 App.taskById = (id) => App.TASKS.find((t) => t.id === id);
@@ -288,19 +289,19 @@ App.taskById = (id) => App.TASKS.find((t) => t.id === id);
  * good: "high" = mas es mejor ; "low" = menos es mejor
  * ------------------------------------------------------------------------- */
 App.METRICS = [
-  { key: "completionTimeSec", label: "Tiempo de finalización", unit: "s", good: "low" },
-  { key: "economyOfMotion", label: "Economía de movimiento", unit: "%", good: "high" },
-  { key: "pathLengthTotal", label: "Longitud de trayectoria", unit: "m", good: "low" },
-  { key: "smoothness", label: "Suavidad (anti-temblor)", unit: "/100", good: "high" },
-  { key: "bimanualSync", label: "Coordinación bimanual", unit: "%", good: "high" },
-  { key: "errors", label: "Errores / colisiones", unit: "", good: "low" },
+  { key: "completionTimeSec", label: "Completion time", unit: "s", good: "low" },
+  { key: "economyOfMotion", label: "Economy of motion", unit: "%", good: "high" },
+  { key: "pathLengthTotal", label: "Path length", unit: "m", good: "low" },
+  { key: "smoothness", label: "Smoothness (anti-tremor)", unit: "/100", good: "high" },
+  { key: "bimanualSync", label: "Bimanual coordination", unit: "%", good: "high" },
+  { key: "errors", label: "Errors / collisions", unit: "", good: "low" },
 ];
 
 App.scoreLevel = (total) => {
   if (total == null) return { label: "—", cls: "muted" };
-  if (total >= 80) return { label: "Avanzado", cls: "ok" };
-  if (total >= 60) return { label: "Intermedio", cls: "warn" };
-  return { label: "Principiante", cls: "danger" };
+  if (total >= 80) return { label: "Advanced", cls: "ok" };
+  if (total >= 60) return { label: "Intermediate", cls: "warn" };
+  return { label: "Beginner", cls: "danger" };
 };
 
 /* ---------------------------------------------------------------------------
@@ -377,13 +378,13 @@ App.store = {
     this._write([
       mk(1, "peg_transfer", "completed", 214000,
         { completionTimeSec: 214, economyOfMotion: 82, pathLengthTotal: 6.4, smoothness: 74, bimanualSync: 68, errors: 2 },
-        76, "Yael Morales", "Buen ritmo; leve temblor al final."),
+        76, "Yael Morales", "Good pace; slight tremor toward the end."),
       mk(3, "suture", "completed", 388000,
         { completionTimeSec: 388, economyOfMotion: 71, pathLengthTotal: 9.1, smoothness: 63, bimanualSync: 59, errors: 4 },
         64, "Yael Morales", ""),
       mk(5, "precision_cut", "aborted", 96000,
         { completionTimeSec: null, economyOfMotion: null, pathLengthTotal: 3.1, smoothness: null, bimanualSync: null, errors: 1 },
-        null, "Invitado", "Interrumpida por el operador."),
+        null, "Guest", "Interrupted by the operator."),
     ]);
   },
 };

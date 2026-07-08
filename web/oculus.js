@@ -52,7 +52,7 @@
       data[name] = { p: o.position.toArray(), q: o.quaternion.toArray(), s: o.scale.x };
     });
     localStorage.setItem(layoutKey(), JSON.stringify(data));
-    App.toast("Disposición de cámaras guardada.", "ok");
+    App.toast("Camera layout saved.", "ok");
     SFX.click();
   }
   function loadLayout() {
@@ -423,7 +423,7 @@
     menu.appendChild(bg);
 
     const titleT = document.createElement("a-entity");
-    titleT.setAttribute("text", "value: Selecciona la actividad; align: center; width: 2.6; color: #e6edf3");
+    titleT.setAttribute("text", "value: Select the activity; align: center; width: 2.6; color: #e6edf3");
     titleT.setAttribute("position", "0 1.0 0.02");
     menu.appendChild(titleT);
 
@@ -439,13 +439,13 @@
     });
 
     const yStart = 0.45 - App.TASKS.length * 0.34;
-    menu.appendChild(vrButton("Iniciar sesion", {
+    menu.appendChild(vrButton("Start session", {
       pos: `0 ${yStart - 0.05} 0.02`, w: 1.4, h: 0.32, color: "#2f81f7", onClick: startFromVR,
     }));
-    menu.appendChild(vrButton("Reordenar camaras", {
+    menu.appendChild(vrButton("Rearrange cameras", {
       pos: `0 ${yStart - 0.44} 0.02`, w: 1.4, h: 0.22, color: "#171c27", onClick: resetPanels,
     }));
-    menu.appendChild(vrButton("Ocultar entorno", {
+    menu.appendChild(vrButton("Hide environment", {
       pos: `0 ${yStart - 0.72} 0.02`, w: 1.4, h: 0.2, color: "#171c27", onClick: togglePassthrough,
     }));
 
@@ -461,7 +461,7 @@
     const sky = document.getElementById("vrEnvSky");
     if (floor) floor.setAttribute("visible", !passthrough);
     if (sky) sky.setAttribute("visible", !passthrough);
-    App.toast(passthrough ? "Entorno oculto." : "Entorno visible.");
+    App.toast(passthrough ? "Environment hidden." : "Environment visible.");
   }
 
   function buildHud() {
@@ -491,16 +491,16 @@
     // Contadores en vivo (transferencias / errores) — feedback de entrenamiento
     const countT = document.createElement("a-entity");
     countT.setAttribute("id", "vrHudCounts");
-    countT.setAttribute("text", "value: Transf. 0   Errores 0; align: center; width: 3.4; color: #9aa5b4");
+    countT.setAttribute("text", "value: Transf. 0   Errors 0; align: center; width: 3.4; color: #9aa5b4");
     countT.setAttribute("position", "-0.35 -0.13 0.02");
     hud.appendChild(countT);
 
-    const finishBtn = vrButton("Finalizar", {
+    const finishBtn = vrButton("Finish", {
       pos: "0.45 0.05 0.02", w: 0.5, h: 0.2, color: "#f85149", wrap: 14, onClick: finishFromVR,
     });
     finishBtn.id = "vrFinishBtn";
     hud.appendChild(finishBtn);
-    hud.appendChild(vrButton("Abortar", {
+    hud.appendChild(vrButton("Abort", {
       pos: "0.45 -0.17 0.02", w: 0.5, h: 0.16, color: "#171c27", wrap: 14, onClick: abortFromVR,
     }));
     return hud;
@@ -512,16 +512,16 @@
     bar.setAttribute("id", "vrToolbar");
     bar.setAttribute("position", "0 -0.42 -0.9"); // abajo en el campo visual
 
-    const estop = vrButton("PARO", {
+    const estop = vrButton("STOP", {
       pos: "0 0 0", w: 0.34, h: 0.16, color: "#f85149", wrap: 10, onClick: () => App.safety.toggleEstop(),
     });
     estop.id = "vrEstop";
     bar.appendChild(estop);
 
-    bar.appendChild(vrButton("Recentrar", {
+    bar.appendChild(vrButton("Recenter", {
       pos: "0.42 0 0", w: 0.42, h: 0.14, color: "#171c27", wrap: 14, onClick: recenter,
     }));
-    bar.appendChild(vrButton("Guardar vista", {
+    bar.appendChild(vrButton("Save layout", {
       pos: "-0.44 0 0", w: 0.46, h: 0.14, color: "#171c27", wrap: 16, onClick: saveLayout,
     }));
 
@@ -545,7 +545,7 @@
     r.appendChild(bg);
     const title = document.createElement("a-entity");
     title.setAttribute("id", "vrResTitle");
-    title.setAttribute("text", "value: Resultado; align: center; width: 2.6; color: #e6edf3");
+    title.setAttribute("text", "value: Result; align: center; width: 2.6; color: #e6edf3");
     title.setAttribute("position", "0 0.6 0.02");
     r.appendChild(title);
     const body = document.createElement("a-entity");
@@ -553,7 +553,7 @@
     body.setAttribute("text", "value: —; align: center; width: 2.2; color: #9ecbff; wrapCount: 34; baseline: top");
     body.setAttribute("position", "0 0.35 0.02");
     r.appendChild(body);
-    r.appendChild(vrButton("Cerrar", {
+    r.appendChild(vrButton("Close", {
       pos: "0 -0.6 0.02", w: 1.0, h: 0.24, color: "#2f81f7",
       onClick: () => { document.getElementById("vrResults").setAttribute("visible", false); showMenu(true); },
     }));
@@ -735,17 +735,17 @@
     const btn = document.getElementById("vrFinishBtn");
     if (!finishArmed) {
       finishArmed = true;
-      if (btn) { setButtonLabel(btn, "Confirmar?"); btn.setAttribute("material", "color", "#d29922"); }
+      if (btn) { setButtonLabel(btn, "Confirm?"); btn.setAttribute("material", "color", "#d29922"); }
       clearTimeout(finishTimer);
       finishTimer = setTimeout(() => {
         finishArmed = false;
-        if (btn) { setButtonLabel(btn, "Finalizar"); btn.setAttribute("material", "color", "#f85149"); }
+        if (btn) { setButtonLabel(btn, "Finish"); btn.setAttribute("material", "color", "#f85149"); }
       }, 3000);
       return;
     }
     finishArmed = false;
     clearTimeout(finishTimer);
-    if (btn) { setButtonLabel(btn, "Finalizar"); btn.setAttribute("material", "color", "#f85149"); }
+    if (btn) { setButtonLabel(btn, "Finish"); btn.setAttribute("material", "color", "#f85149"); }
     App.sessionApi.finish("completed");
     SFX.end();
   }
@@ -781,8 +781,8 @@
   App.bus.on("metrics-live", (d) => {
     if (!sceneActive() || !d) return;
     const el = document.getElementById("vrHudCounts");
-    if (el) el.setAttribute("text", "value", `Transf. ${d.transfers ?? 0}   Errores ${d.errors ?? 0}`);
-    if ((d.transfers ?? 0) > lastCounts.transfers) { beep(880, 0.1); vrToast("✓ Transferencia " + d.transfers, "#2ea043"); }
+    if (el) el.setAttribute("text", "value", `Transf. ${d.transfers ?? 0}   Errors ${d.errors ?? 0}`);
+    if ((d.transfers ?? 0) > lastCounts.transfers) { beep(880, 0.1); vrToast("✓ Transfer " + d.transfers, "#2ea043"); }
     if ((d.errors ?? 0) > lastCounts.errors) { SFX.error(); vrToast("✗ Error", "#f85149"); }
     lastCounts = { transfers: d.transfers ?? 0, errors: d.errors ?? 0 };
   });
@@ -793,16 +793,16 @@
     const m = d.metrics || {}, sc = d.score || {};
     const line = (k, v, u) => `${k}: ${v == null ? "--" : v}${u || ""}`;
     const body = [
-      line("Tiempo", m.completionTimeSec, " s"),
-      line("Economia", m.economyOfMotion, " %"),
-      line("Suavidad", m.smoothness, " /100"),
+      line("Time", m.completionTimeSec, " s"),
+      line("Economy", m.economyOfMotion, " %"),
+      line("Smoothness", m.smoothness, " /100"),
       line("Bimanual", m.bimanualSync, " %"),
-      line("Errores", m.errors, ""),
-      line("Transferencias", d.transfers, ""),
+      line("Errors", m.errors, ""),
+      line("Transfers", d.transfers, ""),
     ].join("\n");
     const title = document.getElementById("vrResTitle");
     const bodyEl = document.getElementById("vrResBody");
-    if (title) setTextValue(title, `Puntaje ${sc.total ?? "--"}  (${sc.level || "-"})`);
+    if (title) setTextValue(title, `Score ${sc.total ?? "--"}  (${sc.level || "-"})`);
     if (bodyEl) setTextValue(bodyEl, body);
     const res = document.getElementById("vrResults");
     if (res) { res.setAttribute("visible", true); showMenu(false); showHud(false); }
@@ -830,7 +830,7 @@
   App.bus.on("estop", (on) => {
     if (!sceneActive()) return;
     const b = document.getElementById("vrEstop");
-    if (b) { setButtonLabel(b, on ? "REANUDAR" : "PARO"); b.setAttribute("material", "color", on ? "#2ea043" : "#f85149"); b._baseColor = on ? "#2ea043" : "#f85149"; }
+    if (b) { setButtonLabel(b, on ? "RESUME" : "STOP"); b.setAttribute("material", "color", on ? "#2ea043" : "#f85149"); b._baseColor = on ? "#2ea043" : "#f85149"; }
     SFX.estop();
   });
 

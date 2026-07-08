@@ -39,13 +39,13 @@
       wrap.innerHTML = `
         <div class="arm-label">${App.label(name)}</div>
         <video id="video-${name}" autoplay playsinline muted></video>
-        <div class="video-overlay" id="overlay-${name}">Esperando video…</div>
+        <div class="video-overlay" id="overlay-${name}">Waiting for video…</div>
         <div class="hud">
           <div class="hud-item"><span>RTT</span><b id="rtt-${name}">— ms</b></div>
           <div class="hud-item"><span>Video</span><b id="fps-${name}">— fps</b></div>
-          <div class="hud-item"><span>Estado</span><b id="state-${name}">—</b></div>
+          <div class="hud-item"><span>State</span><b id="state-${name}">—</b></div>
         </div>
-        <button class="btn-fullscreen" data-arm="${name}" title="Pantalla completa">⛶</button>`;
+        <button class="btn-fullscreen" data-arm="${name}" title="Fullscreen">⛶</button>`;
       grid.appendChild(wrap);
 
       // Al conocer el tamaño real del video, avisar (para el aspecto del panel VR)
@@ -61,7 +61,7 @@
         block.innerHTML = `
           <h3>${App.label(name)}</h3>
           <table>
-            <thead><tr><th>Motor</th><th>Maestro</th><th>Esclavo</th><th>Δ</th></tr></thead>
+            <thead><tr><th>Motor</th><th>Master</th><th>Slave</th><th>Δ</th></tr></thead>
             <tbody id="tbody-${name}"></tbody>
           </table>`;
         tel.appendChild(block);
@@ -120,10 +120,10 @@
   function connectPositions() {
     posWs = new WebSocket(App.wsUrl("/positions"));
     const setPos = (txt, st) => { const e = $("posState"); if (e) e.textContent = txt; App.status.setPositions(st); };
-    posWs.onopen = () => setPos("leyendo", "reading");
+    posWs.onopen = () => setPos("reading", "reading");
     posWs.onerror = () => setPos("error", "error");
     posWs.onclose = () => {
-      setPos("cerrado", "idle");
+      setPos("closed", "idle");
       if (!manualDisconnect) { // reintentar
         clearTimeout(posReconnect);
         posReconnect = setTimeout(connectPositions, 2000);
@@ -144,21 +144,21 @@
     c.signalWs = new WebSocket(App.wsUrl("/signal", { room: name, peer: "browser" }));
     c.signalWs.onopen = async () => {
       c.attempts = 0;
-      setState(name, "señalizando", "warn");
-      log(`[${name}] señalizacion conectada. Creando oferta…`, "ok");
+      setState(name, "signaling", "warn");
+      log(`[${name}] signaling connected. Creating offer…`, "ok");
       await startWebRTC(name);
     };
-    c.signalWs.onerror = () => { setState(name, "error señal", "danger"); };
+    c.signalWs.onerror = () => { setState(name, "signal error", "danger"); };
     c.signalWs.onclose = () => scheduleArmReconnect(name);
     c.signalWs.onmessage = async (ev) => {
       const data = JSON.parse(ev.data);
       if (data.type === "error" && data.error === "busy") {
-        App.toast("Otra consola ya está operando este sistema.", "danger");
+        App.toast("Another console is already operating this system.", "danger");
         manualDisconnect = true; // no reintentar
         disconnectAll();
       } else if (data.type === "answer") {
         await c.pc.setRemoteDescription({ type: "answer", sdp: data.sdp });
-        log(`[${name}] answer del esclavo recibido.`, "ok");
+        log(`[${name}] answer received from slave.`, "ok");
       } else if (data.type === "ice" && data.candidate) {
         try { await c.pc.addIceCandidate(data.candidate); } catch (e) { log(`[${name}] ICE err: ${e}`, "err"); }
       }
@@ -170,7 +170,7 @@
     const c = conns[name];
     if (c.reconnectTimer) return;
     const delay = BACKOFF(c.attempts++);
-    log(`[${name}] reconectando en ${(delay / 1000).toFixed(1)} s…`, "");
+    log(`[${name}] reconnecting in ${(delay / 1000).toFixed(1)} s…`, "");
     c.reconnectTimer = setTimeout(() => {
       c.reconnectTimer = null;
       teardownArm(name, /*keepOverlay=*/false);
@@ -204,13 +204,13 @@
       const vid = $(`video-${name}`);
       vid.srcObject = ev.streams[0];
       $(`overlay-${name}`).classList.add("hidden");
-      log(`[${name}] video del esclavo recibido.`, "ok");
+      log(`[${name}] video received from slave.`, "ok");
       monitorStats(name);
     };
 
     c.controlDc = c.pc.createDataChannel("control");
-    c.controlDc.onopen = () => log(`[${name}] DataChannel abierto.`, "ok");
-    c.controlDc.onclose = () => log(`[${name}] DataChannel cerrado.`);
+    c.controlDc.onopen = () => log(`[${name}] DataChannel open.`, "ok");
+    c.controlDc.onclose = () => log(`[${name}] DataChannel closed.`);
     c.controlDc.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.type === "pong") {
@@ -317,10 +317,10 @@
     if (!ov) return;
     if (mode === "connecting") {
       ov.classList.remove("hidden");
-      ov.innerHTML = `<div class="spinner"></div><span>Conectando…</span>`;
+      ov.innerHTML = `<div class="spinner"></div><span>Connecting…</span>`;
     } else if (mode === "waiting") {
       ov.classList.remove("hidden");
-      ov.innerHTML = "Esperando video…";
+      ov.innerHTML = "Waiting for video…";
     }
   }
 
@@ -331,7 +331,7 @@
     connectPositions();
     for (const name of ALL) { setOverlay(name, "connecting"); connectArm(name); }
     startLoops();
-    App.toast("Conectando a los brazos…");
+    App.toast("Connecting to arms…");
   }
 
   function disconnectAll() {
@@ -346,8 +346,8 @@
     }
     if (posWs) { posWs.onclose = posWs.onerror = posWs.onopen = posWs.onmessage = null; try { posWs.close(); } catch {} posWs = null; }
     App.status.setConnection("disconnected");
-    log("Desconectado.");
-    App.toast("Desconectado de los brazos.");
+    log("Disconnected.");
+    App.toast("Disconnected from arms.");
   }
 
   document.addEventListener("keydown", (e) => {
@@ -370,7 +370,7 @@
   }
 
   App.teleop = {
-    init() { buildUI(); log(`Consola lista (${ARMS.length} brazos: ${ARMS.join(", ")}).`); },
+    init() { buildUI(); log(`Console ready (${ARMS.length} arms: ${ARMS.join(", ")}).`); },
     connectAll,
     disconnectAll,
     broadcast,

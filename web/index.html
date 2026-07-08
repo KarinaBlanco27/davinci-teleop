@@ -1,9 +1,9 @@
 <!DOCTYPE html>
-<html lang="es">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>da Vinci Sim — Consola de Teleoperación SO-101</title>
+  <title>da Vinci Sim — SO-101 Teleoperation Console</title>
   <meta name="theme-color" content="#0b0e14" />
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f81f7'/%3E%3Cg fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='16' cy='16' r='7'/%3E%3Cpath d='M16 9v14M9 16h14'/%3E%3C/g%3E%3C/svg%3E" />
   <link rel="stylesheet" href="style.css" />
@@ -21,24 +21,24 @@
       </span>
       <div class="brand-text">
         <strong>da Vinci Sim</strong>
-        <small>Teleoperación SO-101</small>
+        <small>SO-101 Teleoperation</small>
       </div>
     </div>
 
     <nav class="tabs" id="mainTabs">
-      <button class="tab active" data-view="operate"><span data-icon="monitor"></span>Operar</button>
-      <button class="tab" data-view="evaluate"><span data-icon="target"></span>Evaluación</button>
-      <button class="tab" data-view="history"><span data-icon="clock"></span>Historial</button>
+      <button class="tab active" data-view="operate"><span data-icon="monitor"></span>Operate</button>
+      <button class="tab" data-view="evaluate"><span data-icon="target"></span>Evaluation</button>
+      <button class="tab" data-view="history"><span data-icon="clock"></span>History</button>
     </nav>
 
     <div class="appbar-status">
       <div class="conn-chips" id="connChips"></div>
-      <span class="badge muted" id="rttBadge" title="Latencia peor brazo"><span data-icon="activity"></span>RTT —</span>
-      <span class="badge muted" id="sessionBadge">Inactivo</span>
-      <button id="btnEstop" class="btn btn-estop" title="Paro de emergencia (Espacio)"><span data-icon="stop"></span>PARO</button>
-      <button id="btnOculus" class="btn btn-vr" title="Entrar al Modo Oculus"><span data-icon="vr"></span>Oculus</button>
-      <button id="btnConnect" class="btn btn-primary"><span data-icon="link"></span>Conectar</button>
-      <button id="btnDisconnect" class="btn btn-ghost" disabled><span data-icon="power"></span>Desconectar</button>
+      <span class="badge muted" id="rttBadge" title="Worst-arm latency"><span data-icon="activity"></span>RTT —</span>
+      <span class="badge muted" id="sessionBadge">Idle</span>
+      <button id="btnEstop" class="btn btn-estop" title="Emergency stop (Space)"><span data-icon="stop"></span>STOP</button>
+      <button id="btnOculus" class="btn btn-vr" title="Enter Oculus Mode"><span data-icon="vr"></span>Oculus</button>
+      <button id="btnConnect" class="btn btn-primary"><span data-icon="link"></span>Connect</button>
+      <button id="btnDisconnect" class="btn btn-ghost" disabled><span data-icon="power"></span>Disconnect</button>
     </div>
   </header>
 
@@ -52,16 +52,16 @@
 
         <aside class="side-panel">
           <div class="side-head">
-            <h3>Telemetría</h3>
+            <h3>Telemetry</h3>
             <label class="switch">
               <input type="checkbox" id="chkSendCmds" checked />
-              <span>Enviar comandos</span>
+              <span>Send commands</span>
             </label>
           </div>
-          <div class="side-sub">Lectura de maestros: <span id="posState">—</span></div>
+          <div class="side-sub">Master readout: <span id="posState">—</span></div>
           <div id="telemetryArms"></div>
 
-          <h3 class="mt">Registro</h3>
+          <h3 class="mt">Log</h3>
           <div id="log" class="log"></div>
         </aside>
       </div>
@@ -78,19 +78,19 @@
   <div id="oculusOverlay" class="oculus-overlay hidden">
     <div id="oculusScene"></div>
     <div class="oculus-toolbar">
-      <button id="btnExitOculus" class="oc-btn oc-exit">✕ Salir</button>
-      <button id="btnResetPanels" class="oc-btn">⟲ Reordenar paneles</button>
+      <button id="btnExitOculus" class="oc-btn oc-exit">✕ Exit</button>
+      <button id="btnResetPanels" class="oc-btn">⟲ Rearrange panels</button>
       <span class="oculus-hint">
-        En el visor pulsa <b>«Enter VR»</b>. <b>Con las manos</b> (sin controles): apunta y haz
-        <b>pinza</b> (índice+pulgar) para seleccionar o agarrar un panel; mueve la mano para
-        reubicarlo, extiende/encoge el brazo para alejarlo/acercarlo, y pinza con <b>ambas manos</b>
-        para escalarlo. Con controles: <b>gatillo</b> agarra · <b>stick</b> acerca/escala ·
-        <b>X/A</b> reordena. En escritorio: arrastra con el mouse.
+        In the headset press <b>«Enter VR»</b>. <b>With your hands</b> (no controllers): point and
+        <b>pinch</b> (index+thumb) to select or grab a panel; move your hand to reposition it,
+        extend/retract your arm to push/pull it, and pinch with <b>both hands</b> to scale it.
+        With controllers: <b>trigger</b> grabs · <b>stick</b> pull/scale · <b>X/A</b> rearranges.
+        On desktop: drag with the mouse.
       </span>
     </div>
   </div>
 
-  <!-- Contenedor de notificaciones -->
+  <!-- Notifications container -->
   <div id="toast" class="toast"></div>
 
   <script src="core.js"></script>

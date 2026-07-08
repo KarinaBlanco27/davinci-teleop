@@ -33,26 +33,26 @@
       h("div", { class: "view-inner history-layout" },
         h("section", { class: "history-list" },
           h("header", { class: "view-head" },
-            h("h2", {}, "Historial de sesiones"),
-            h("p", { class: "sub" }, `${sessions.length} de ${all.length} sesiones`)),
+            h("h2", {}, "Session history"),
+            h("p", { class: "sub" }, `${sessions.length} of ${all.length} sessions`)),
           filterBar(operators, hasDemos),
           progressChart(sessions),
           sessions.length
             ? h("div", { class: "session-cards" }, ...sessions.map(card))
-            : h("div", { class: "empty" }, "No hay sesiones con estos filtros.")),
+            : h("div", { class: "empty" }, "No sessions match these filters.")),
         h("aside", { class: "history-detail" }, detail(openId ? App.store.get(openId) : null))));
   }
 
   function filterBar(operators, hasDemos) {
     const taskSel = h("select", { class: "field-sm", onChange: (e) => { filterTask = e.target.value; render(); } },
-      h("option", { value: "all" }, "Todas las tareas"),
+      h("option", { value: "all" }, "All tasks"),
       ...App.TASKS.map((t) => h("option", { value: t.id, selected: filterTask === t.id ? "" : null }, t.label)));
     const opSel = h("select", { class: "field-sm", onChange: (e) => { filterOperator = e.target.value; render(); } },
-      h("option", { value: "all" }, "Todos los operadores"),
+      h("option", { value: "all" }, "All operators"),
       ...operators.map((o) => h("option", { value: o, selected: filterOperator === o ? "" : null }, o)));
     const kids = [taskSel, opSel];
     if (hasDemos) {
-      kids.push(h("button", { class: "btn btn-ghost btn-sm", onClick: clearDemos }, "Limpiar demos"));
+      kids.push(h("button", { class: "btn btn-ghost btn-sm", onClick: clearDemos }, "Clear demos"));
     }
     return h("div", { class: "filter-bar" }, ...kids);
   }
@@ -74,28 +74,28 @@
       scored.map((s, i) => `<circle cx="${xs(i)}" cy="${ys(s.score.total)}" r="1.6" fill="#2f81f7"/>`).join("");
     return h("div", { class: "progress-card" },
       h("div", { class: "progress-head" },
-        h("span", {}, "Progreso (score)"),
+        h("span", {}, "Progress (score)"),
         h("span", { class: "progress-delta" }, deltaText(scored))),
       svg);
   }
 
   function deltaText(scored) {
     const d = scored[scored.length - 1].score.total - scored[0].score.total;
-    return (d >= 0 ? "▲ +" : "▼ ") + d + " pts desde la 1ª";
+    return (d >= 0 ? "▲ +" : "▼ ") + d + " pts since 1st";
   }
 
   function clearDemos() {
-    if (!confirm("¿Eliminar las sesiones de ejemplo (demo)?")) return;
+    if (!confirm("Delete the example (demo) sessions?")) return;
     App.store.all().filter((s) => s.id.startsWith("sess_seed_")).forEach((s) => App.store.remove(s.id));
-    App.toast("Sesiones de ejemplo eliminadas.");
+    App.toast("Example sessions deleted.");
   }
 
   function statusBadge(status) {
     const map = {
-      completed: ["Completada", "ok"],
-      aborted: ["Abortada", "danger"],
-      in_progress: ["En curso", "warn"],
-      draft: ["Borrador", "muted"],
+      completed: ["Completed", "ok"],
+      aborted: ["Aborted", "danger"],
+      in_progress: ["In progress", "warn"],
+      draft: ["Draft", "muted"],
     };
     const [label, cls] = map[status] || [status, "muted"];
     return h("span", { class: "badge " + cls }, label);
@@ -119,7 +119,7 @@
         h("div", { class: "sc-foot" },
           h("span", {}, "⏱ " + App.fmtDur(s.durationMs)),
           h("span", { class: "score-pill " + lvl.cls },
-            s.score && s.score.total != null ? s.score.total + " · " + lvl.label : "sin score"))));
+            s.score && s.score.total != null ? s.score.total + " · " + lvl.label : "no score"))));
   }
 
   // ---------- Panel de detalle / ficha de resultados ----------
@@ -127,7 +127,7 @@
     if (!s) {
       return h("div", { class: "detail-empty" },
         h("span", { class: "detail-empty-icon" }, "📋"),
-        h("p", {}, "Selecciona una sesión para ver su ficha de resultados."));
+        h("p", {}, "Select a session to view its results card."));
     }
     const task = App.taskById(s.task);
     const lvl = App.scoreLevel(s.score && s.score.total);
@@ -142,10 +142,10 @@
       h("div", { class: "score-hero " + lvl.cls },
         h("div", { class: "score-num" }, s.score && s.score.total != null ? s.score.total : "—"),
         h("div", { class: "score-cap" },
-          h("span", {}, "Puntaje global"),
+          h("span", {}, "Overall score"),
           h("strong", {}, lvl.label))),
 
-      h("h4", { class: "detail-sec" }, "Métricas"),
+      h("h4", { class: "detail-sec" }, "Metrics"),
       h("div", { class: "metrics-grid" },
         ...App.METRICS.map((m) => {
           const v = s.metrics ? s.metrics[m.key] : null;
@@ -156,17 +156,17 @@
         })),
 
       s.events && s.events.length
-        ? h("div", {}, h("h4", { class: "detail-sec" }, "Eventos marcados"),
+        ? h("div", {}, h("h4", { class: "detail-sec" }, "Marked events"),
             h("ul", { class: "events" }, ...s.events.map((e) =>
               h("li", {}, App.fmtDur(e.t) + " — " + e.label))))
         : null,
 
-      s.notes ? h("div", {}, h("h4", { class: "detail-sec" }, "Notas"),
+      s.notes ? h("div", {}, h("h4", { class: "detail-sec" }, "Notes"),
         h("p", { class: "notes-text" }, s.notes)) : null,
 
       h("div", { class: "detail-actions" },
-        h("button", { class: "btn btn-ghost", onClick: () => exportSession(s) }, "⬇ Exportar JSON"),
-        h("button", { class: "btn btn-ghost danger", onClick: () => removeSession(s.id) }, "Eliminar")));
+        h("button", { class: "btn btn-ghost", onClick: () => exportSession(s) }, "⬇ Export JSON"),
+        h("button", { class: "btn btn-ghost danger", onClick: () => removeSession(s.id) }, "Delete")));
   }
 
   function exportSession(s) {
@@ -176,10 +176,10 @@
   }
 
   function removeSession(id) {
-    if (!confirm("¿Eliminar esta sesión del historial?")) return;
+    if (!confirm("Delete this session from the history?")) return;
     if (openId === id) openId = null;
     App.store.remove(id);
-    App.toast("Sesión eliminada.");
+    App.toast("Session deleted.");
   }
 
   App.history = { init };
