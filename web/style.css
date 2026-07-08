@@ -126,6 +126,12 @@ h2, h3, h4 { margin: 0; font-weight: 650; }
 .btn-vr { background: linear-gradient(135deg, #6e40c9, #4f46e5); border-color: #6e40c9; color: #fff; }
 .btn-lg { padding: 11px 22px; font-size: 14px; }
 
+/* Paro de emergencia: rojo, prominente; cambia a verde al estar activo (reanudar) */
+.btn-estop { background: var(--danger); border-color: var(--danger); color: #fff; font-weight: 700; }
+.btn-estop:hover:not(:disabled) { filter: brightness(1.1); }
+.btn-estop.active { background: var(--ok); border-color: var(--ok); animation: estop-pulse 1s infinite; }
+@keyframes estop-pulse { 0%,100% { box-shadow: 0 0 0 0 rgba(46,160,67,0.5); } 50% { box-shadow: 0 0 0 6px rgba(46,160,67,0); } }
+
 /* ── Vistas ── */
 .views { max-width: 1500px; margin: 0 auto; padding: 16px; }
 .view { display: none; }
@@ -254,6 +260,7 @@ th:first-child, td:first-child { text-align: left; color: var(--text-dim); }
   display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px;
   color: var(--text-faint); background: var(--surface-1);
 }
+.cam-live { width: 100%; aspect-ratio: 4 / 3; object-fit: contain; background: #000; border: 1px solid var(--border); border-radius: var(--r-lg); display: block; }
 .cam-ph-icon { font-size: 30px; opacity: 0.6; }
 .cam-ph small { font-size: 11px; }
 .cam-caption { font-size: 12px; color: var(--text-dim); text-align: center; }
@@ -291,6 +298,15 @@ th:first-child, td:first-child { text-align: left; color: var(--text-dim); }
 .score-pill.danger { color: var(--danger); } .score-pill.muted { color: var(--text-faint); }
 
 .empty { padding: 40px; text-align: center; color: var(--text-faint); border: 1px dashed var(--border); border-radius: var(--r-lg); }
+
+/* Filtros + grafica de progreso del historial */
+.filter-bar { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 12px; }
+.field-sm { background: var(--surface-1); border: 1px solid var(--border-strong); border-radius: var(--r-sm); color: var(--text); padding: 6px 10px; font-size: 13px; }
+.btn-sm { padding: 6px 12px; font-size: 12px; }
+.progress-card { background: var(--surface-1); border: 1px solid var(--border); border-radius: var(--r-lg); padding: 12px 14px; margin-bottom: 14px; }
+.progress-head { display: flex; justify-content: space-between; font-size: 12px; color: var(--text-dim); margin-bottom: 6px; text-transform: uppercase; letter-spacing: 0.05em; }
+.progress-delta { color: var(--ok); text-transform: none; letter-spacing: 0; font-family: var(--mono); }
+.progress-svg { width: 100%; height: 90px; display: block; }
 
 /* Detalle */
 .history-detail { position: sticky; top: 80px; align-self: start; }
@@ -333,6 +349,7 @@ th:first-child, td:first-child { text-align: left; color: var(--text-dim); }
 .toast-item.show { opacity: 1; transform: none; }
 .toast-item.ok { border-color: rgba(46,160,67,0.5); }
 .toast-item.warn { border-color: rgba(210,153,34,0.5); }
+.toast-item.danger { border-color: var(--danger); color: var(--danger); font-weight: 600; }
 
 /* ── Overlay Modo Oculus ── */
 .oculus-overlay { position: fixed; inset: 0; z-index: 9999; background: #0b0e14; }

@@ -23,14 +23,28 @@ App.shortLabel = (name) => App.SHORT[name] || App.label(name);
 const MOTORS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"];
 const ICE_SERVERS = [{ urls: "stun:stun.l.google.com:19302" }];
 
-// Permite apuntar a un leader_bridge remoto via ?server=wss://xxxx.trycloudflare.com
-const SERVER_PARAM = new URLSearchParams(location.search).get("server");
+// Apunta a un leader_bridge remoto via ?server=wss://host  y clave via ?token=CLAVE.
+// (Con el frontend en Vercel/HTTPS el servidor debe ser wss:// por mixed-content.)
+const _params = new URLSearchParams(location.search);
+const SERVER_PARAM = _params.get("server");
+const TOKEN = _params.get("token") || "";
 const WS_BASE = SERVER_PARAM
   ? SERVER_PARAM.replace(/\/$/, "")
   : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
 
-App.config = { ARMS, VIEWS, ALL, MOTORS, ICE_SERVERS, WS_BASE, hasRobot };
+/** Construye una URL de WebSocket agregando token y parametros extra. */
+App.wsUrl = (path, extra) => {
+  const qs = new URLSearchParams(extra || {});
+  if (TOKEN) qs.set("token", TOKEN);
+  const q = qs.toString();
+  return `${WS_BASE}${path}${q ? "?" + q : ""}`;
+};
+
+App.config = { ARMS, VIEWS, ALL, MOTORS, ICE_SERVERS, WS_BASE, TOKEN, hasRobot };
 App.channels = () => ALL;
+
+// Umbrales de seguridad (ms). Sobre estos, la consola alerta al operador.
+App.SAFETY = { rttWarnMs: 180, rttDangerMs: 350, staleMs: 1500 };
 
 /* ---------------------------------------------------------------------------
  * Helpers
@@ -98,6 +112,47 @@ App.status = {
     renderBadges();
     App.bus.emit("status", this);
   },
+};
+
+/* ---------------------------------------------------------------------------
+ * Modelo de SEGURIDAD: RTT por brazo, freshness y paro de emergencia (E-STOP).
+ * teleop.js lo alimenta; el HUD 2D y el de VR se suscriben a "safety".
+ * ------------------------------------------------------------------------- */
+App.safety = {
+  rtt: {},              // nombre -> ms
+  lastSeen: {},         // nombre -> timestamp (Date.now) del ultimo dato del brazo
+  estop: false,         // true = envio de comandos bloqueado
+
+  setRtt(name, ms) { this.rtt[name] = ms; this.lastSeen[name] = Date.now(); App.bus.emit("safety", this.snapshot()); },
+  seen(name) { this.lastSeen[name] = Date.now(); },
+
+  /** Peor nivel entre todos los brazos: "ok" | "warn" | "danger". */
+  worst() {
+    let level = "ok";
+    const now = Date.now();
+    for (const name of ARMS) {
+      const rtt = this.rtt[name];
+      const stale = !this.lastSeen[name] || now - this.lastSeen[name] > App.SAFETY.staleMs;
+      const conn = App.status.arms[name];
+      if (conn === "failed" || conn === "idle" || stale) return "danger";
+      if (rtt != null && rtt >= App.SAFETY.rttDangerMs) return "danger";
+      if (rtt != null && rtt >= App.SAFETY.rttWarnMs) level = "warn";
+    }
+    return level;
+  },
+
+  snapshot() {
+    return { rtt: { ...this.rtt }, worst: this.worst(), estop: this.estop };
+  },
+
+  setEstop(on) {
+    this.estop = on;
+    App.bus.emit("estop", on);
+    App.bus.emit("safety", this.snapshot());
+    App.toast(on ? "⛔ PARO DE EMERGENCIA — envío de comandos detenido" : "Comandos reanudados",
+      on ? "danger" : "ok");
+  },
+  toggleEstop() { this.setEstop(!this.estop); },
 };
 
 function renderChips() {

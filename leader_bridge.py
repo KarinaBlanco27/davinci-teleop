@@ -53,13 +53,20 @@ class ArmState:
 
 
 class AppState:
-    def __init__(self, arms: dict[str, ArmState], read_hz: int):
+    def __init__(self, arms: dict[str, ArmState], read_hz: int, token: str | None = None):
         self.arms = arms  # nombre -> ArmState
         self.read_hz = read_hz
+        # Clave compartida: si esta definida, todo WS debe traer ?token=...
+        self.token = token
         # Consolas web suscritas al stream de posiciones (todos los brazos)
         self.position_clients: set[web.WebSocketResponse] = set()
-        # Salas de señalizacion: nombre_sala -> conjunto de websockets
-        self.signal_rooms: dict[str, set[web.WebSocketResponse]] = {}
+        # Salas de señalizacion: nombre_sala -> {websocket: nombre_peer}
+        self.signal_rooms: dict[str, dict[web.WebSocketResponse, str]] = {}
+
+
+def authorized(request: web.Request) -> bool:
+    token = request.app["state"].token
+    return not token or request.query.get("token") == token
 
 
 # ---------------------------------------------------------------------------
@@ -97,6 +104,8 @@ async def read_leaders_loop(state: AppState):
 # ---------------------------------------------------------------------------
 async def positions_ws(request: web.Request) -> web.WebSocketResponse:
     """El navegador se conecta aqui para recibir la posicion de todos los maestros."""
+    if not authorized(request):
+        raise web.HTTPUnauthorized(text="token invalido")
     state: AppState = request.app["state"]
     ws = web.WebSocketResponse()
     await ws.prepare(request)
@@ -112,26 +121,37 @@ async def positions_ws(request: web.Request) -> web.WebSocketResponse:
 
 
 async def signal_ws(request: web.Request) -> web.WebSocketResponse:
-    """Relay de señalizacion por SALA: reenvia cada mensaje al OTRO peer de la misma sala."""
+    """Relay de señalizacion por SALA: reenvia cada mensaje al OTRO peer de la misma sala.
+    Solo se admite UN peer 'browser' por sala (un operador a la vez)."""
+    if not authorized(request):
+        raise web.HTTPUnauthorized(text="token invalido")
     state: AppState = request.app["state"]
     room = request.query.get("room", "default")
     peer = request.query.get("peer", "?")
     ws = web.WebSocketResponse()
     await ws.prepare(request)
-    members = state.signal_rooms.setdefault(room, set())
-    members.add(ws)
+
+    members = state.signal_rooms.setdefault(room, {})
+    if peer == "browser" and "browser" in members.values():
+        # Ya hay una consola operando esta sala: rechazar para evitar doble mando
+        await ws.send_str(json.dumps({"type": "error", "error": "busy"}))
+        await ws.close()
+        logger.warning(f"Señalizacion: segunda consola rechazada en sala '{room}'")
+        return ws
+
+    members[ws] = peer
     logger.info(f"Señalizacion: peer '{peer}' entro a la sala '{room}' (total={len(members)})")
     try:
         async for msg in ws:
             if msg.type == WSMsgType.TEXT:
                 # Reenviar solo a los demas peers de ESTA sala
-                for other in list(state.signal_rooms.get(room, [])):
+                for other in list(state.signal_rooms.get(room, {})):
                     if other is not ws and not other.closed:
                         await other.send_str(msg.data)
             elif msg.type == WSMsgType.ERROR:
                 logger.error(f"Error en ws señalizacion (sala {room}): {ws.exception()}")
     finally:
-        state.signal_rooms.get(room, set()).discard(ws)
+        state.signal_rooms.get(room, {}).pop(ws, None)
         logger.info(f"Señalizacion: peer '{peer}' salio de la sala '{room}'")
     return ws
 
@@ -186,6 +206,11 @@ def main():
     )
     parser.add_argument("--http_port", type=int, default=8090)
     parser.add_argument("--read_hz", type=int, default=60)
+    parser.add_argument(
+        "--token", default=None,
+        help="Clave compartida. Si se define, la consola y el esclavo deben enviarla "
+             "(?token=... en la web, --token en follower_webrtc).",
+    )
     args = parser.parse_args()
 
     arms: dict[str, ArmState] = {}
@@ -196,9 +221,14 @@ def main():
         arms[cfg["name"]] = ArmState(cfg["name"], leader)
         logger.info(f"Brazo maestro '{cfg['name']}' conectado.")
 
-    state = AppState(arms, args.read_hz)
+    state = AppState(arms, args.read_hz, token=args.token)
     app = build_app(state)
 
+    if args.token:
+        logger.info("Acceso protegido con token.")
+    else:
+        logger.warning("SIN token de acceso: cualquiera que alcance este puerto puede operar. "
+                       "Usa --token=CLAVE si lo expones fuera de tu red.")
     logger.info(f"Brazos: {', '.join(arms.keys())}")
     logger.info(f"Abre la consola en:  http://localhost:{args.http_port}")
     web.run_app(app, host="0.0.0.0", port=args.http_port, print=None)

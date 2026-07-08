@@ -173,8 +173,8 @@
     const task = App.taskById(s.task);
 
     const cams = h("div", { class: "cam-slots" },
-      camSlot("Cámara 1 · Izquierda"),
-      camSlot("Cámara 2 · Derecha"));
+      camSlot("left", "Cámara 1 · Izquierda"),
+      camSlot("right", "Cámara 2 · Derecha"));
 
     const metrics = h("div", { class: "metrics-live" },
       h("div", { class: "metric" },
@@ -214,13 +214,22 @@
           h("button", { class: "btn btn-primary", onClick: () => finish2D("completed") }, "■  Finalizar"))));
   }
 
-  function camSlot(label) {
-    return h("div", { class: "cam-slot" },
-      h("div", { class: "cam-ph" },
+  function camSlot(channel, label) {
+    // Reutiliza el MediaStream ya recibido por teleop (mismo stream, varios <video>)
+    const src = App.$(`video-${channel}`);
+    const stream = src && src.srcObject;
+    let inner;
+    if (stream) {
+      const v = h("video", { class: "cam-live", autoplay: "", playsinline: "", muted: "" });
+      v.srcObject = stream;
+      inner = v;
+    } else {
+      inner = h("div", { class: "cam-ph" },
         h("span", { class: "cam-ph-icon" }, "🎥"),
-        h("span", {}, "Feed en vivo"),
-        h("small", {}, "se conectará en la fase de CV")),
-      h("div", { class: "cam-caption" }, label));
+        h("span", {}, "Sin video"),
+        h("small", {}, "conecta los brazos para ver el feed"));
+    }
+    return h("div", { class: "cam-slot" }, inner, h("div", { class: "cam-caption" }, label));
   }
 
   function finish2D(status) {

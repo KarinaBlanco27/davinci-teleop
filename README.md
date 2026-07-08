@@ -92,15 +92,37 @@ correspondientes (los nombres deben coincidir en todos):
 
 ---
 
-## 4. Uso entre paises (internet)
+## 4. Consola en Vercel + token de acceso
 
-El video/comandos van P2P, pero el **handshake** necesita que la PC esclava alcance
-a la maestra en el puerto 8090. Opciones (de mas simple a mas robusta):
+La carpeta `web/` es estatica y se aloja en Vercel (HTTPS). La consola se conecta al
+`leader_bridge` de tu PC maestra mediante parametros en la URL:
 
-- **Tailscale** (recomendado, gratis): instala en ambas PCs. Usa la IP `100.x.y.z` de la
-  maestra: `--signal_url=ws://100.x.y.z:8090/signal`. Atraviesa NAT y cifra.
-- **ngrok**: `ngrok http 8090` en la maestra; el esclavo apunta a `wss://xxxx.ngrok-free.dev/signal`.
-- **Port-forwarding**: abre el 8090 TCP en el router de la maestra.
+```
+https://tu-app.vercel.app/?server=wss://HOST_MAESTRA:8090&token=MI_CLAVE
+```
+
+- `?server=` — direccion del `leader_bridge`. **Debe ser `wss://`** (TLS): un frontend
+  HTTPS en Vercel NO puede abrir `ws://` inseguro (mixed-content lo bloquea).
+- `?token=` — clave compartida (ver abajo). El esclavo usa la misma con `--token`.
+
+**Como exponer la maestra por `wss://` sin Cloudflare:**
+- **Tailscale** (recomendado, gratis): IP `100.x.y.z` estable entre tus dispositivos.
+  Aun asi el navegador exige `wss://`, asi que pon un proxy TLS local (ej. `caddy reverse-proxy
+  --from https://TU-NOMBRE.ts.net --to localhost:8090`) o usa el certificado de Tailscale.
+- **Túnel con TLS** de tu preferencia (ngrok, localtunnel, bore, etc.) apuntando al 8090.
+- **Red local**: si abres la consola servida por el propio `leader_bridge`
+  (`http://IP-LOCAL:8090`, no desde Vercel), puedes usar `ws://` normal sin TLS.
+
+### Token de acceso (protege tus robots)
+```powershell
+# Maestra
+python examples\davinci_sim\leader_bridge.py --arm ... --token=MI_CLAVE
+# Esclava
+python examples\davinci_sim\follower_webrtc.py --arm ... --token=MI_CLAVE --signal_url=wss://HOST:8090/signal
+```
+Sin token, cualquiera que alcance el puerto puede mover los brazos. Con token, la
+consola debe incluir `&token=MI_CLAVE` en la URL. Solo se admite **una consola a la vez**
+por sistema (la segunda se rechaza).
 
 ### TURN (si el video no conecta por NAT estricto)
 ```powershell
@@ -110,12 +132,12 @@ python examples\davinci_sim\follower_webrtc.py ... ^
 
 ---
 
-## 5. Consola en Vercel (opcional)
+## 5. Resolucion de video por camara
 
-La carpeta `web/` es estatica y se puede alojar en Vercel. Apunta al servidor con el
-parametro `?server=`:
-```
-https://tu-app.vercel.app?server=wss://xxxx.ngrok-free.dev
+Cada camara puede fijar su resolucion con `@ANCHOxALTO` (util: alta en las principales,
+baja en las secundarias para ahorrar ancho de banda):
+```powershell
+--arm left:COM4:follower_left:3@1280x720  --camera general1:2@1280x720  --camera general2:0@640x480
 ```
 
 ---
@@ -129,10 +151,19 @@ New-NetFirewallRule -DisplayName "LeRobot 8090" -Direction Inbound -Protocol TCP
 
 ---
 
-## 7. Seguridad
+## 7. Seguridad y robustez
 
-El SO-101 retiene la ultima posicion (torque activo) si dejan de llegar comandos. El
-checkbox **«Enviar comandos»** corta el envio a TODOS los brazos sin cerrar el video.
+- **Paro de emergencia (E-STOP):** boton rojo **PARO** en la barra (2D) y en el visor VR
+  (siempre a la vista); atajo **barra espaciadora**. Detiene el envio de comandos al
+  instante; el SO-101 retiene la ultima posicion (torque activo, protegido por watchdog).
+- **HUD de latencia:** RTT por brazo visible en 2D y en VR; se pone en ambar/rojo y marca
+  el borde de los paneles si la latencia sube o un brazo se cae (umbrales en `web/core.js`
+  > `App.SAFETY`).
+- **Reconexion automatica:** si la señalizacion o un brazo se caen, la consola y el
+  follower reintentan con backoff y renegocian solos.
+- **Envio de comandos inmune a segundo plano:** un Web Worker marca el ritmo de 50 Hz aun
+  si la pestaña del visor pasa a segundo plano.
+- El checkbox **«Enviar comandos»** corta el envio a TODOS los brazos sin cerrar el video.
 
 ---
 

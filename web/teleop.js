@@ -1,17 +1,23 @@
 // ============================================================================
 //  teleop.js — Modulo de teleoperacion (vista "Operar")
-//  Portado desde la version previa. Cada canal en ALL abre su propia conexion
-//  WebRTC (en su sala), recibe video y (para brazos) intercambia comandos.
-//  Ahora reporta su estado al App.status global en lugar de tocar pills sueltos.
+//  Cada canal en ALL abre su propia conexion WebRTC (en su sala). Añade:
+//   - token en los WebSockets (?token=)
+//   - reconexion automatica con backoff (señalizacion + posiciones + ICE)
+//   - metronomo por Web Worker para el envio de comandos (inmune al throttling)
+//   - alimentacion del modelo de seguridad (RTT/frescura) y E-STOP
+//   - manejo del rechazo "consola ocupada"
 // ============================================================================
 (function () {
-  const { ARMS, ALL, MOTORS, ICE_SERVERS, WS_BASE, hasRobot } = App.config;
+  const { ARMS, ALL, MOTORS, ICE_SERVERS, hasRobot } = App.config;
   const $ = App.$;
 
-  const conns = {}; // nombre -> { pc, signalWs, controlDc, leaderPos, followerPos, statsTimer }
+  const conns = {}; // nombre -> estado por canal
   let posWs = null;
-  let cmdTimer = null;
-  let pingTimer = null;
+  let posReconnect = null;
+  let metronome = null;
+  let manualDisconnect = false;
+
+  const BACKOFF = (n) => Math.min(500 * 2 ** n, 8000);
 
   function log(msg, cls = "") {
     const el = $("log");
@@ -29,7 +35,6 @@
 
     for (const name of ALL) {
       const robot = hasRobot(name);
-
       const wrap = App.h("div", { class: robot ? "video-wrap" : "video-wrap view-only", id: `wrap-${name}` });
       wrap.innerHTML = `
         <div class="arm-label">${App.label(name)}</div>
@@ -42,6 +47,14 @@
         </div>
         <button class="btn-fullscreen" data-arm="${name}" title="Pantalla completa">⛶</button>`;
       grid.appendChild(wrap);
+
+      // Al conocer el tamaño real del video, avisar (para el aspecto del panel VR)
+      const vid = wrap.querySelector(`#video-${name}`);
+      vid.addEventListener("loadedmetadata", () => {
+        if (vid.videoWidth && vid.videoHeight) {
+          App.bus.emit("video-ready", { name, w: vid.videoWidth, h: vid.videoHeight });
+        }
+      });
 
       if (robot) {
         const block = App.h("div", { class: "tel-arm" });
@@ -60,7 +73,8 @@
         }
       }
 
-      conns[name] = { pc: null, signalWs: null, controlDc: null, leaderPos: {}, followerPos: {}, statsTimer: null };
+      conns[name] = { pc: null, signalWs: null, controlDc: null, leaderPos: {}, followerPos: {},
+                      statsTimer: null, reconnectTimer: null, attempts: 0 };
     }
 
     document.querySelectorAll(".btn-fullscreen").forEach((btn) => {
@@ -72,7 +86,6 @@
     });
   }
 
-  // Actualiza el HUD del panel y reporta el estado semantico al estado global.
   function setState(name, text, cls) {
     const el = $(`state-${name}`);
     if (el) { el.textContent = text; el.className = cls || ""; }
@@ -103,12 +116,19 @@
     }
   }
 
+  // ---------------------------------------------------------------- posiciones
   function connectPositions() {
-    posWs = new WebSocket(`${WS_BASE}/positions`);
+    posWs = new WebSocket(App.wsUrl("/positions"));
     const setPos = (txt, st) => { const e = $("posState"); if (e) e.textContent = txt; App.status.setPositions(st); };
     posWs.onopen = () => setPos("leyendo", "reading");
-    posWs.onclose = () => setPos("cerrado", "idle");
     posWs.onerror = () => setPos("error", "error");
+    posWs.onclose = () => {
+      setPos("cerrado", "idle");
+      if (!manualDisconnect) { // reintentar
+        clearTimeout(posReconnect);
+        posReconnect = setTimeout(connectPositions, 2000);
+      }
+    };
     posWs.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.type === "positions" && conns[msg.arm]) {
@@ -118,24 +138,44 @@
     };
   }
 
+  // ---------------------------------------------------------------- por brazo
   function connectArm(name) {
     const c = conns[name];
-    c.signalWs = new WebSocket(`${WS_BASE}/signal?room=${name}&peer=browser`);
+    c.signalWs = new WebSocket(App.wsUrl("/signal", { room: name, peer: "browser" }));
     c.signalWs.onopen = async () => {
+      c.attempts = 0;
       setState(name, "señalizando", "warn");
       log(`[${name}] señalizacion conectada. Creando oferta…`, "ok");
       await startWebRTC(name);
     };
-    c.signalWs.onerror = () => { setState(name, "error señal", "danger"); log(`[${name}] error de señalizacion`, "err"); };
+    c.signalWs.onerror = () => { setState(name, "error señal", "danger"); };
+    c.signalWs.onclose = () => scheduleArmReconnect(name);
     c.signalWs.onmessage = async (ev) => {
       const data = JSON.parse(ev.data);
-      if (data.type === "answer") {
+      if (data.type === "error" && data.error === "busy") {
+        App.toast("Otra consola ya está operando este sistema.", "danger");
+        manualDisconnect = true; // no reintentar
+        disconnectAll();
+      } else if (data.type === "answer") {
         await c.pc.setRemoteDescription({ type: "answer", sdp: data.sdp });
         log(`[${name}] answer del esclavo recibido.`, "ok");
       } else if (data.type === "ice" && data.candidate) {
         try { await c.pc.addIceCandidate(data.candidate); } catch (e) { log(`[${name}] ICE err: ${e}`, "err"); }
       }
     };
+  }
+
+  function scheduleArmReconnect(name) {
+    if (manualDisconnect) return;
+    const c = conns[name];
+    if (c.reconnectTimer) return;
+    const delay = BACKOFF(c.attempts++);
+    log(`[${name}] reconectando en ${(delay / 1000).toFixed(1)} s…`, "");
+    c.reconnectTimer = setTimeout(() => {
+      c.reconnectTimer = null;
+      teardownArm(name, /*keepOverlay=*/false);
+      connectArm(name);
+    }, delay);
   }
 
   function sendSignal(name, obj) {
@@ -154,10 +194,15 @@
       const cls = s === "connected" ? "ok" : (s === "failed" || s === "disconnected") ? "danger" : "warn";
       setState(name, s, cls);
       log(`[${name}] WebRTC: ${s}`, cls === "ok" ? "ok" : "");
+      if (s === "failed" || s === "disconnected") {
+        // Recuperar este brazo: cerrar y re-señalizar (nuevo offer)
+        if (c.signalWs && c.signalWs.readyState === WebSocket.OPEN) c.signalWs.close();
+      }
     };
 
     c.pc.ontrack = (ev) => {
-      $(`video-${name}`).srcObject = ev.streams[0];
+      const vid = $(`video-${name}`);
+      vid.srcObject = ev.streams[0];
       $(`overlay-${name}`).classList.add("hidden");
       log(`[${name}] video del esclavo recibido.`, "ok");
       monitorStats(name);
@@ -169,9 +214,12 @@
     c.controlDc.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.type === "pong") {
-        $(`rtt-${name}`).textContent = Math.round(performance.now() - msg.t) + " ms";
+        const rtt = Math.round(performance.now() - msg.t);
+        $(`rtt-${name}`).textContent = rtt + " ms";
+        if (hasRobot(name)) App.safety.setRtt(name, rtt);
       } else if (msg.type === "telemetry") {
         c.followerPos = msg.data;
+        if (hasRobot(name)) App.safety.seen(name);
         updateTable(name);
       } else if (msg.type === "metrics_live") {
         App.bus.emit("metrics-live", msg.data);
@@ -186,30 +234,9 @@
     sendSignal(name, { type: "offer", sdp: c.pc.localDescription.sdp });
   }
 
-  function startLoops() {
-    cmdTimer = setInterval(() => {
-      const chk = $("chkSendCmds");
-      if (chk && !chk.checked) return;
-      for (const arm of ARMS) {
-        const c = conns[arm];
-        if (c.controlDc && c.controlDc.readyState === "open" && Object.keys(c.leaderPos).length) {
-          c.controlDc.send(JSON.stringify({ type: "command", data: c.leaderPos }));
-        }
-      }
-    }, 1000 / 50);
-
-    pingTimer = setInterval(() => {
-      for (const name of ALL) {
-        const c = conns[name];
-        if (c.controlDc && c.controlDc.readyState === "open") {
-          c.controlDc.send(JSON.stringify({ type: "ping", t: performance.now() }));
-        }
-      }
-    }, 500);
-  }
-
   function monitorStats(name) {
     const c = conns[name];
+    if (c.statsTimer) clearInterval(c.statsTimer);
     let lastFrames = 0, lastTs = 0;
     c.statsTimer = setInterval(async () => {
       if (!c.pc) return;
@@ -226,7 +253,64 @@
     }, 1000);
   }
 
+  // -------------------------------------------------- metronomo (Web Worker)
+  // Un worker envia "ticks" que no se estrangulan cuando la pestaña pasa a fondo
+  // (clave con el visor puesto). El envio real ocurre aqui, en el hilo principal.
+  const WORKER_SRC = `
+    let cmd, ping;
+    onmessage = (e) => {
+      if (e.data === 'start') {
+        cmd = setInterval(() => postMessage('cmd'), 20);   // 50 Hz
+        ping = setInterval(() => postMessage('ping'), 500); // 2 Hz
+      } else if (e.data === 'stop') { clearInterval(cmd); clearInterval(ping); }
+    };`;
+
+  function tickCommands() {
+    const chk = $("chkSendCmds");
+    const enabled = (!chk || chk.checked) && !App.safety.estop;
+    if (!enabled) return;
+    for (const arm of ARMS) {
+      const c = conns[arm];
+      if (c.controlDc && c.controlDc.readyState === "open" && Object.keys(c.leaderPos).length) {
+        c.controlDc.send(JSON.stringify({ type: "command", data: c.leaderPos }));
+      }
+    }
+  }
+
+  function tickPing() {
+    for (const name of ALL) {
+      const c = conns[name];
+      if (c.controlDc && c.controlDc.readyState === "open") {
+        c.controlDc.send(JSON.stringify({ type: "ping", t: performance.now() }));
+      }
+    }
+  }
+
+  function startLoops() {
+    stopLoops();
+    const blob = new Blob([WORKER_SRC], { type: "application/javascript" });
+    metronome = new Worker(URL.createObjectURL(blob));
+    metronome.onmessage = (e) => { if (e.data === "cmd") tickCommands(); else if (e.data === "ping") tickPing(); };
+    metronome.postMessage("start");
+  }
+
+  function stopLoops() {
+    if (metronome) { metronome.postMessage("stop"); metronome.terminate(); metronome = null; }
+  }
+
+  // --------------------------------------------------------------- teardown
+  function teardownArm(name, keepOverlay) {
+    const c = conns[name];
+    if (c.statsTimer) { clearInterval(c.statsTimer); c.statsTimer = null; }
+    if (c.controlDc) { try { c.controlDc.close(); } catch {} c.controlDc = null; }
+    if (c.pc) { try { c.pc.close(); } catch {} c.pc = null; }
+    if (c.signalWs) { c.signalWs.onclose = null; try { c.signalWs.close(); } catch {} c.signalWs = null; }
+    if (!keepOverlay) { const ov = $(`overlay-${name}`); if (ov) ov.classList.remove("hidden"); }
+  }
+
   function connectAll() {
+    manualDisconnect = false;
+    App.safety.setEstop(false);
     App.status.setConnection("connecting");
     connectPositions();
     for (const name of ALL) connectArm(name);
@@ -235,19 +319,16 @@
   }
 
   function disconnectAll() {
-    if (cmdTimer) clearInterval(cmdTimer);
-    if (pingTimer) clearInterval(pingTimer);
+    manualDisconnect = true;
+    stopLoops();
+    clearTimeout(posReconnect);
     for (const name of ALL) {
       const c = conns[name];
-      if (c.statsTimer) clearInterval(c.statsTimer);
-      if (c.controlDc) c.controlDc.close();
-      if (c.pc) c.pc.close();
-      if (c.signalWs) c.signalWs.close();
-      c.pc = null; c.controlDc = null; c.signalWs = null; c.statsTimer = null;
-      const ov = $(`overlay-${name}`); if (ov) ov.classList.remove("hidden");
+      if (c.reconnectTimer) { clearTimeout(c.reconnectTimer); c.reconnectTimer = null; }
+      teardownArm(name, false);
       setState(name, "—", "");
     }
-    if (posWs) posWs.close();
+    if (posWs) { posWs.onclose = null; try { posWs.close(); } catch {} posWs = null; }
     App.status.setConnection("disconnected");
     log("Desconectado.");
     App.toast("Desconectado de los brazos.");
@@ -255,10 +336,13 @@
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && document.fullscreenElement) document.exitFullscreen();
+    // Barra espaciadora = paro de emergencia (rapido con teclado)
+    if (e.code === "Space" && App.status.connection !== "disconnected" && e.target.tagName !== "INPUT" && e.target.tagName !== "TEXTAREA") {
+      e.preventDefault();
+      App.safety.toggleEstop();
+    }
   });
 
-  // Envia un objeto JSON a TODOS los DataChannels abiertos (brazos y camaras).
-  // Lo usa sessionApi para avisar al esclavo del inicio/fin de una evaluacion.
   function broadcast(obj) {
     const s = JSON.stringify(obj);
     let sent = 0;

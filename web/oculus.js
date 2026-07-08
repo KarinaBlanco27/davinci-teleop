@@ -16,6 +16,61 @@
   const channels = () => (typeof ALL !== "undefined" ? ALL : ["left", "right", "general1", "general2"]);
   const taskButtons = [];
   let selectedTask = App.TASKS[0].id;
+  let lastCounts = { transfers: 0, errors: 0 };
+  let finishArmed = false, finishTimer = null;
+  let passthrough = false;
+
+  // --- Sonido de confirmacion (funcional, no decorativo): en VR el audio es el
+  //     canal mas fiable para confirmar acciones que no se sienten fisicamente. ---
+  let audioCtx = null;
+  function beep(freq = 660, dur = 0.08, type = "sine", gain = 0.15) {
+    try {
+      audioCtx = audioCtx || new (window.AudioContext || window.webkitAudioContext)();
+      const o = audioCtx.createOscillator(), g = audioCtx.createGain();
+      o.type = type; o.frequency.value = freq; g.gain.value = gain;
+      o.connect(g); g.connect(audioCtx.destination);
+      o.start(); o.stop(audioCtx.currentTime + dur);
+    } catch {}
+  }
+  const SFX = {
+    click: () => beep(700, 0.05, "square", 0.1),
+    grab: () => beep(440, 0.06),
+    start: () => { beep(523, 0.09); setTimeout(() => beep(784, 0.12), 90); },
+    end: () => { beep(659, 0.09); setTimeout(() => beep(392, 0.14), 90); },
+    error: () => beep(180, 0.18, "sawtooth", 0.18),
+    estop: () => { beep(220, 0.2, "square", 0.2); setTimeout(() => beep(160, 0.25, "square", 0.2), 150); },
+  };
+
+  // --- Persistencia del layout de paneles (por operador) ---
+  const layoutKey = () => "davinci_vr_layout_" + (localStorage.getItem("davinci_last_operator") || "default");
+  function saveLayout() {
+    const data = {};
+    channels().forEach((name) => {
+      const p = document.getElementById(`vr-${name}`);
+      if (!p) return;
+      const o = p.object3D;
+      data[name] = { p: o.position.toArray(), q: o.quaternion.toArray(), s: o.scale.x };
+    });
+    localStorage.setItem(layoutKey(), JSON.stringify(data));
+    App.toast("Disposición de cámaras guardada.", "ok");
+    SFX.click();
+  }
+  function loadLayout() {
+    let data;
+    try { data = JSON.parse(localStorage.getItem(layoutKey())); } catch { return false; }
+    if (!data) return false;
+    const sceneEl = document.querySelector("#oculusScene a-scene");
+    channels().forEach((name) => {
+      const p = document.getElementById(`vr-${name}`);
+      const d = data[name];
+      if (!p || !d) return;
+      if (sceneEl) sceneEl.object3D.attach(p.object3D);
+      p.object3D.position.fromArray(d.p);
+      p.object3D.quaternion.fromArray(d.q);
+      p.object3D.scale.set(d.s, d.s, d.s);
+    });
+    return true;
+  }
 
   // Layout por defecto de los paneles de cámara (arco frente al usuario).
   const DEFAULT_LAYOUT = {
@@ -69,7 +124,7 @@
       const el = this.closest();
       if (!el) return;
       if (el.classList.contains("clickable")) { el.emit("click"); return; }
-      if (el.classList.contains("grabbable")) { this.el.object3D.attach(el.object3D); this.grabbed = el; }
+      if (el.classList.contains("grabbable")) { this.el.object3D.attach(el.object3D); this.grabbed = el; SFX.grab(); }
     },
     onUp: function () {
       if (!this.grabbed) return;
@@ -166,7 +221,12 @@
       this.line.visible = true;
       this.cursor.visible = !!hit;
       if (hit) this.cursor.position.copy(hit.point);
-      this.hovered = hit ? hit.el : null;
+      const newHover = hit ? hit.el : null;
+      if (newHover !== this.hovered) {
+        if (this.hovered) this.hovered.emit("mouseleave");
+        if (newHover) newHover.emit("mouseenter");
+        this.hovered = newHover;
+      }
     },
 
     onPinchStart: function (e) {
@@ -178,6 +238,7 @@
       if (!hit) return;
       if (hit.el.classList.contains("clickable")) { hit.el.emit("click"); return; }
       // Agarrar panel
+      SFX.grab();
       const cam = this.el.sceneEl.camera;
       cam.getWorldPosition(this.head);
       const panelPos = hit.el.object3D.getWorldPosition(new THREE.Vector3());
@@ -316,8 +377,17 @@
     t.setAttribute("position", "0 0 0.01");
     btn.appendChild(t);
     btn._text = t;
-    if (opts.onClick) btn.addEventListener("click", opts.onClick);
+    btn._baseColor = opts.color || "#1e2531";
+    // Resaltado al apuntar (hover) para dar feedback antes de la pinza
+    btn.addEventListener("mouseenter", () => btn.setAttribute("material", "color", "#3b82f6"));
+    btn.addEventListener("mouseleave", () => btn.setAttribute("material", "color", btn._baseColor));
+    if (opts.onClick) btn.addEventListener("click", () => { SFX.click(); opts.onClick(); });
     return btn;
+  }
+
+  function setButtonLabel(btn, label) {
+    const clean = label.normalize("NFD").replace(/[̀-ͯ]/g, "");
+    btn._text.setAttribute("text", "value", clean);
   }
 
   function buildMenu() {
@@ -328,13 +398,13 @@
 
     const bg = document.createElement("a-plane");
     bg.setAttribute("width", 1.7);
-    bg.setAttribute("height", 2.0);
+    bg.setAttribute("height", 2.7);
     bg.setAttribute("material", "shader: flat; color: #0f131b; opacity: 0.94; side: double");
     menu.appendChild(bg);
 
     const titleT = document.createElement("a-entity");
     titleT.setAttribute("text", "value: Selecciona la actividad; align: center; width: 2.6; color: #e6edf3");
-    titleT.setAttribute("position", "0 0.82 0.02");
+    titleT.setAttribute("position", "0 1.0 0.02");
     menu.appendChild(titleT);
 
     taskButtons.length = 0;
@@ -353,10 +423,24 @@
       pos: `0 ${yStart - 0.05} 0.02`, w: 1.4, h: 0.32, color: "#2f81f7", onClick: startFromVR,
     }));
     menu.appendChild(vrButton("Reordenar camaras", {
-      pos: `0 ${yStart - 0.44} 0.02`, w: 1.4, h: 0.24, color: "#171c27", onClick: resetPanels,
+      pos: `0 ${yStart - 0.44} 0.02`, w: 1.4, h: 0.22, color: "#171c27", onClick: resetPanels,
+    }));
+    menu.appendChild(vrButton("Ocultar entorno", {
+      pos: `0 ${yStart - 0.72} 0.02`, w: 1.4, h: 0.2, color: "#171c27", onClick: togglePassthrough,
     }));
 
     return menu;
+  }
+
+  // Oculta el piso/fondo (menos distraccion; base para modo passthrough del visor).
+  function togglePassthrough() {
+    passthrough = !passthrough;
+    const scene = document.querySelector("#oculusScene a-scene");
+    if (!scene) return;
+    scene.setAttribute("background", passthrough ? "color: transparent; transparent: true" : "color: #0b0e14");
+    const floor = scene.querySelector("a-entity[geometry^='primitive: plane']");
+    if (floor) floor.setAttribute("visible", !passthrough);
+    App.toast(passthrough ? "Entorno oculto." : "Entorno visible.");
   }
 
   function buildHud() {
@@ -380,13 +464,79 @@
     const timerT = document.createElement("a-entity");
     timerT.setAttribute("id", "vrHudTimer");
     timerT.setAttribute("text", "value: 0:00; align: center; width: 5; color: #e6edf3");
-    timerT.setAttribute("position", "-0.28 -0.06 0.02");
+    timerT.setAttribute("position", "-0.5 0.14 0.02");
     hud.appendChild(timerT);
 
-    hud.appendChild(vrButton("Finalizar", {
-      pos: "0.42 -0.06 0.02", w: 0.55, h: 0.2, color: "#f85149", wrap: 14, onClick: finishFromVR,
+    // Contadores en vivo (transferencias / errores) — feedback de entrenamiento
+    const countT = document.createElement("a-entity");
+    countT.setAttribute("id", "vrHudCounts");
+    countT.setAttribute("text", "value: Transf. 0   Errores 0; align: center; width: 3.4; color: #9aa5b4");
+    countT.setAttribute("position", "-0.35 -0.13 0.02");
+    hud.appendChild(countT);
+
+    const finishBtn = vrButton("Finalizar", {
+      pos: "0.45 0.05 0.02", w: 0.5, h: 0.2, color: "#f85149", wrap: 14, onClick: finishFromVR,
+    });
+    finishBtn.id = "vrFinishBtn";
+    hud.appendChild(finishBtn);
+    hud.appendChild(vrButton("Abortar", {
+      pos: "0.45 -0.17 0.02", w: 0.5, h: 0.16, color: "#171c27", wrap: 14, onClick: abortFromVR,
     }));
     return hud;
+  }
+
+  // E-STOP + herramientas, ancladas a la CAMARA (siempre a la vista y alcanzables).
+  function buildCamToolbar() {
+    const bar = document.createElement("a-entity");
+    bar.setAttribute("id", "vrToolbar");
+    bar.setAttribute("position", "0 -0.42 -0.9"); // abajo en el campo visual
+
+    const estop = vrButton("PARO", {
+      pos: "0 0 0", w: 0.34, h: 0.16, color: "#f85149", wrap: 10, onClick: () => App.safety.toggleEstop(),
+    });
+    estop.id = "vrEstop";
+    bar.appendChild(estop);
+
+    bar.appendChild(vrButton("Recentrar", {
+      pos: "0.42 0 0", w: 0.42, h: 0.14, color: "#171c27", wrap: 14, onClick: recenter,
+    }));
+    bar.appendChild(vrButton("Guardar vista", {
+      pos: "-0.44 0 0", w: 0.46, h: 0.14, color: "#171c27", wrap: 16, onClick: saveLayout,
+    }));
+
+    const rtt = document.createElement("a-entity");
+    rtt.setAttribute("id", "vrRtt");
+    rtt.setAttribute("text", "value: RTT --; align: center; width: 2; color: #2ea043");
+    rtt.setAttribute("position", "0 0.16 0");
+    bar.appendChild(rtt);
+    return bar;
+  }
+
+  // Panel de resultados al finalizar (score + metricas), sin quitarse el visor.
+  function buildResults() {
+    const r = document.createElement("a-entity");
+    r.setAttribute("id", "vrResults");
+    r.setAttribute("position", "0 1.4 -1.6");
+    r.setAttribute("visible", "false");
+    const bg = document.createElement("a-plane");
+    bg.setAttribute("width", 1.7); bg.setAttribute("height", 1.5);
+    bg.setAttribute("material", "shader: flat; color: #0f131b; opacity: 0.96; side: double");
+    r.appendChild(bg);
+    const title = document.createElement("a-entity");
+    title.setAttribute("id", "vrResTitle");
+    title.setAttribute("text", "value: Resultado; align: center; width: 2.6; color: #e6edf3");
+    title.setAttribute("position", "0 0.6 0.02");
+    r.appendChild(title);
+    const body = document.createElement("a-entity");
+    body.setAttribute("id", "vrResBody");
+    body.setAttribute("text", "value: —; align: center; width: 2.2; color: #9ecbff; wrapCount: 34; baseline: top");
+    body.setAttribute("position", "0 0.35 0.02");
+    r.appendChild(body);
+    r.appendChild(vrButton("Cerrar", {
+      pos: "0 -0.6 0.02", w: 1.0, h: 0.24, color: "#2f81f7",
+      onClick: () => { document.getElementById("vrResults").setAttribute("visible", false); showMenu(true); },
+    }));
+    return r;
   }
 
   /* ---------------- Escena ---------------- */
@@ -436,16 +586,21 @@
       scene.appendChild(panel);
     });
 
-    // Menú + HUD de sesión
+    // Restaurar la disposición guardada del operador (si existe) cuando cargue la escena
+    scene.addEventListener("loaded", () => { loadLayout(); applyAllAspects(); }, { once: true });
+
+    // Menú + HUD de sesión + panel de resultados
     scene.appendChild(buildMenu());
     scene.appendChild(buildHud());
+    scene.appendChild(buildResults());
 
-    // Rig: cámara + manos + cursor de mouse (para clics en escritorio)
+    // Rig: cámara + barra E-STOP + manos + cursor de mouse (clics en escritorio)
     const rig = document.createElement("a-entity");
     rig.setAttribute("id", "vr-rig");
     const cam = document.createElement("a-camera");
     cam.setAttribute("position", "0 1.6 0");
     cam.setAttribute("wasd-controls", "acceleration: 25");
+    cam.appendChild(buildCamToolbar()); // E-STOP siempre a la vista
     const mouseCursor = document.createElement("a-entity");
     mouseCursor.setAttribute("cursor", "rayOrigin: mouse");
     mouseCursor.setAttribute("raycaster", "objects: .clickable");
@@ -493,13 +648,74 @@
     });
   }
 
+  // Ajustar el panel al aspecto REAL del video (evita imagen estirada).
+  function applyAspect(name, w, h) {
+    const p = document.getElementById(`vr-${name}`);
+    if (!p || !w || !h) return;
+    const heightM = 0.9, widthM = heightM * (w / h);
+    p.setAttribute("width", widthM.toFixed(3));
+    const frame = p.querySelector("a-plane");
+    if (frame) { frame.setAttribute("width", (widthM + 0.06).toFixed(3)); }
+  }
+  function applyAllAspects() {
+    channels().forEach((name) => {
+      const v = document.getElementById(`video-${name}`);
+      if (v && v.videoWidth) applyAspect(name, v.videoWidth, v.videoHeight);
+    });
+  }
+  App.bus.on("video-ready", ({ name, w, h }) => applyAspect(name, w, h));
+
+  // Traer menú/HUD/resultados/toolbar frente a la vista actual del operador.
+  function recenter() {
+    const cam = document.querySelector("#oculusScene a-scene") &&
+      document.querySelector("#oculusScene a-scene").camera;
+    if (!cam) return;
+    const pos = new THREE.Vector3(), dir = new THREE.Vector3();
+    cam.getWorldPosition(pos);
+    cam.getWorldDirection(dir); // apunta hacia -Z de la vista
+    const place = (id, dist, dy) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      const target = pos.clone().add(dir.clone().multiplyScalar(-dist));
+      target.y = pos.y + dy;
+      el.object3D.position.copy(target);
+      el.object3D.lookAt(pos);
+    };
+    place("vrMenu", 1.7, -0.1);
+    place("vrHud", 1.6, -0.5);
+    place("vrResults", 1.7, -0.1);
+    SFX.click();
+  }
+
   /* ---------------- Sesión desde VR ---------------- */
   function startFromVR() {
     const operator = localStorage.getItem("davinci_last_operator") || "Invitado";
     App.sessionApi.start(operator, selectedTask);
+    SFX.start();
   }
+
+  // Finalizar requiere DOBLE confirmacion (evita fin accidental por roce de pinza).
   function finishFromVR() {
+    const btn = document.getElementById("vrFinishBtn");
+    if (!finishArmed) {
+      finishArmed = true;
+      if (btn) { setButtonLabel(btn, "Confirmar?"); btn.setAttribute("material", "color", "#d29922"); }
+      clearTimeout(finishTimer);
+      finishTimer = setTimeout(() => {
+        finishArmed = false;
+        if (btn) { setButtonLabel(btn, "Finalizar"); btn.setAttribute("material", "color", "#f85149"); }
+      }, 3000);
+      return;
+    }
+    finishArmed = false;
+    clearTimeout(finishTimer);
+    if (btn) { setButtonLabel(btn, "Finalizar"); btn.setAttribute("material", "color", "#f85149"); }
     App.sessionApi.finish("completed");
+    SFX.end();
+  }
+  function abortFromVR() {
+    App.sessionApi.finish("aborted");
+    SFX.end();
   }
 
   function showMenu(v) { const m = document.getElementById("vrMenu"); if (m) m.setAttribute("visible", v); }
@@ -512,16 +728,102 @@
     }
   }
 
+  const sceneActive = () => !!document.querySelector("#oculusScene a-scene");
+
   // Sincronizar menú/HUD con el estado de la sesión y el cronómetro
   App.bus.on("session-state", (st) => {
-    if (!document.querySelector("#oculusScene a-scene")) return;
-    if (st === "active") { showMenu(false); showHud(true); }
+    if (!sceneActive()) return;
+    if (st === "active") { lastCounts = { transfers: 0, errors: 0 }; showMenu(false); showHud(true); }
     else { showHud(false); showMenu(true); }
   });
   App.bus.on("session-tick", (ms) => {
     const el = document.getElementById("vrHudTimer");
     if (el) el.setAttribute("text", "value", App.fmtDur(ms));
   });
+
+  // Contadores en vivo + sonidos de evento (transferencia / error)
+  App.bus.on("metrics-live", (d) => {
+    if (!sceneActive() || !d) return;
+    const el = document.getElementById("vrHudCounts");
+    if (el) el.setAttribute("text", "value", `Transf. ${d.transfers ?? 0}   Errores ${d.errors ?? 0}`);
+    if ((d.transfers ?? 0) > lastCounts.transfers) { beep(880, 0.1); vrToast("✓ Transferencia " + d.transfers, "#2ea043"); }
+    if ((d.errors ?? 0) > lastCounts.errors) { SFX.error(); vrToast("✗ Error", "#f85149"); }
+    lastCounts = { transfers: d.transfers ?? 0, errors: d.errors ?? 0 };
+  });
+
+  // Resultado final: mostrar ficha en VR (sin quitarse el visor)
+  App.bus.on("metrics-final", (d) => {
+    if (!sceneActive() || !d) return;
+    const m = d.metrics || {}, sc = d.score || {};
+    const line = (k, v, u) => `${k}: ${v == null ? "--" : v}${u || ""}`;
+    const body = [
+      line("Tiempo", m.completionTimeSec, " s"),
+      line("Economia", m.economyOfMotion, " %"),
+      line("Suavidad", m.smoothness, " /100"),
+      line("Bimanual", m.bimanualSync, " %"),
+      line("Errores", m.errors, ""),
+      line("Transferencias", d.transfers, ""),
+    ].join("\n");
+    const title = document.getElementById("vrResTitle");
+    const bodyEl = document.getElementById("vrResBody");
+    if (title) setTextValue(title, `Puntaje ${sc.total ?? "--"}  (${sc.level || "-"})`);
+    if (bodyEl) setTextValue(bodyEl, body);
+    const res = document.getElementById("vrResults");
+    if (res) { res.setAttribute("visible", true); showMenu(false); showHud(false); }
+  });
+
+  // Seguridad: RTT en la barra + boton E-STOP + borde rojo en los paneles
+  App.bus.on("safety", (s) => {
+    if (!sceneActive()) return;
+    const connected = App.status.connection === "connected";
+    const worst = connected ? s.worst : "ok"; // sin enlace no alarmamos en VR
+    const rtt = document.getElementById("vrRtt");
+    if (rtt) {
+      const rtts = Object.values(s.rtt);
+      const worstMs = rtts.length ? Math.max(...rtts) : null;
+      const color = worst === "danger" ? "#f85149" : worst === "warn" ? "#d29922" : "#2ea043";
+      setTextValue(rtt, "RTT " + (connected && worstMs != null ? worstMs + " ms" : "--"));
+      rtt.setAttribute("text", "color", color);
+    }
+    ARMS.forEach((name) => {
+      const p = document.getElementById(`vr-${name}`);
+      const frame = p && p.querySelector("a-plane");
+      if (frame) frame.setAttribute("material", "color", worst === "danger" ? "#f85149" : "#2f81f7");
+    });
+  });
+  App.bus.on("estop", (on) => {
+    if (!sceneActive()) return;
+    const b = document.getElementById("vrEstop");
+    if (b) { setButtonLabel(b, on ? "REANUDAR" : "PARO"); b.setAttribute("material", "color", on ? "#2ea043" : "#f85149"); b._baseColor = on ? "#2ea043" : "#f85149"; }
+    SFX.estop();
+  });
+
+  function setTextValue(el, value) {
+    const clean = value.normalize("NFD").replace(/[̀-ͯ]/g, "");
+    el.setAttribute("text", "value", clean);
+  }
+
+  // Toast flotante en VR (breve, frente al operador)
+  let vrToastEl = null, vrToastTimer = null;
+  function vrToast(text, color) {
+    if (!sceneActive()) return;
+    const cam = document.querySelector("#oculusScene a-scene").camera;
+    if (!cam) return;
+    if (!vrToastEl) {
+      vrToastEl = document.createElement("a-entity");
+      document.querySelector("#oculusScene a-scene").appendChild(vrToastEl);
+    }
+    const pos = new THREE.Vector3(), dir = new THREE.Vector3();
+    cam.getWorldPosition(pos); cam.getWorldDirection(dir);
+    const target = pos.clone().add(dir.multiplyScalar(-1.3)); target.y += 0.35;
+    vrToastEl.object3D.position.copy(target);
+    vrToastEl.object3D.lookAt(pos);
+    setTextValue(vrToastEl, text);
+    vrToastEl.setAttribute("text", `align: center; width: 2.2; color: ${color || "#e6edf3"}`);
+    vrToastEl.setAttribute("visible", true);
+    clearTimeout(vrToastTimer);
+    vrToastTimer = setTimeout(() => vrToastEl && vrToastEl.setAttribute("visible", false), 1600);
+  }
 
   /* ---------------- Entrar / salir ---------------- */
   function enterOculus() {
