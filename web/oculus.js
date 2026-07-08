@@ -85,6 +85,26 @@
     return { pos: `${x.toFixed(2)} 1.6 -3`, rot: `0 ${(-(i - (n - 1) / 2) * 24).toFixed(0)} 0` };
   }
 
+  // Texturas del entorno (canvas -> dataURL; se referencian por id en a-assets).
+  function gridTexture() {
+    const c = document.createElement("canvas"); c.width = c.height = 256;
+    const g = c.getContext("2d");
+    g.fillStyle = "#0c1017"; g.fillRect(0, 0, 256, 256);
+    g.strokeStyle = "rgba(80,120,180,0.22)"; g.lineWidth = 2;
+    g.strokeRect(1, 1, 254, 254);
+    g.strokeStyle = "rgba(80,120,180,0.10)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(128, 0); g.lineTo(128, 256); g.moveTo(0, 128); g.lineTo(256, 128); g.stroke();
+    return c.toDataURL();
+  }
+  function skyTexture() {
+    const c = document.createElement("canvas"); c.width = 16; c.height = 256;
+    const g = c.getContext("2d");
+    const grad = g.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, "#070a10"); grad.addColorStop(0.55, "#0d1522"); grad.addColorStop(1, "#132238");
+    g.fillStyle = grad; g.fillRect(0, 0, 16, 256);
+    return c.toDataURL();
+  }
+
   /* ---------------- Componentes A-Frame ---------------- */
 
   // Textura de video EN VIVO sobre el panel.
@@ -437,9 +457,10 @@
     passthrough = !passthrough;
     const scene = document.querySelector("#oculusScene a-scene");
     if (!scene) return;
-    scene.setAttribute("background", passthrough ? "color: transparent; transparent: true" : "color: #0b0e14");
-    const floor = scene.querySelector("a-entity[geometry^='primitive: plane']");
+    const floor = document.getElementById("vrEnvFloor");
+    const sky = document.getElementById("vrEnvSky");
     if (floor) floor.setAttribute("visible", !passthrough);
+    if (sky) sky.setAttribute("visible", !passthrough);
     App.toast(passthrough ? "Entorno oculto." : "Entorno visible.");
   }
 
@@ -552,10 +573,25 @@
     scene.setAttribute("webxr", "optionalFeatures: local-floor, hand-tracking");
     scene.setAttribute("desktop-arrange", "");
 
+    // Entorno: cielo con degradado + piso con rejilla (menos "vacio negro")
+    const assets = document.createElement("a-assets");
+    const gridImg = document.createElement("img");
+    gridImg.id = "vrGrid"; gridImg.src = gridTexture();
+    const skyImg = document.createElement("img");
+    skyImg.id = "vrSky"; skyImg.src = skyTexture();
+    assets.appendChild(gridImg); assets.appendChild(skyImg);
+    scene.appendChild(assets);
+
+    const sky = document.createElement("a-sky");
+    sky.id = "vrEnvSky";
+    sky.setAttribute("src", "#vrSky");
+    scene.appendChild(sky);
+
     const floor = document.createElement("a-entity");
+    floor.id = "vrEnvFloor";
     floor.setAttribute("geometry", "primitive: plane; width: 40; height: 40");
     floor.setAttribute("rotation", "-90 0 0");
-    floor.setAttribute("material", "color: #11161f; shader: flat");
+    floor.setAttribute("material", "shader: flat; src: #vrGrid; repeat: 20 20");
     scene.appendChild(floor);
 
     // Paneles de cámara

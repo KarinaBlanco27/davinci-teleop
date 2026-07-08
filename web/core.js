@@ -201,6 +201,47 @@ App.toast = (msg, type = "") => {
 };
 
 /* ---------------------------------------------------------------------------
+ * Iconos SVG (stroke, currentColor) — set consistente para toda la UI
+ * ------------------------------------------------------------------------- */
+const ICONS = {
+  monitor: '<rect x="2" y="3" width="20" height="14" rx="2"/><path d="M8 21h8M12 17v4"/>',
+  target: '<circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1.5"/>',
+  clock: '<circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/>',
+  link: '<path d="M9 12h6"/><path d="M10 8H7a4 4 0 0 0 0 8h3"/><path d="M14 8h3a4 4 0 0 1 0 8h-3"/>',
+  power: '<path d="M12 3v9"/><path d="M6.3 6.3a8 8 0 1 0 11.4 0"/>',
+  stop: '<path d="M8.6 2h6.8L22 8.6v6.8L15.4 22H8.6L2 15.4V8.6z"/><path d="M12 8v4"/><circle cx="12" cy="16" r=".6" fill="currentColor" stroke="none"/>',
+  vr: '<rect x="2" y="7" width="20" height="10" rx="3"/><path d="M8.5 17c1-2 2-2.4 3.5-2.4s2.5.4 3.5 2.4"/>',
+  expand: '<path d="M8 3H5a2 2 0 0 0-2 2v3M16 3h3a2 2 0 0 1 2 2v3M21 16v3a2 2 0 0 1-2 2h-3M3 16v3a2 2 0 0 0 2 2h3"/>',
+  play: '<path d="M7 4v16l13-8z" fill="currentColor" stroke="none"/>',
+  square: '<rect x="6" y="6" width="12" height="12" rx="1.5" fill="currentColor" stroke="none"/>',
+  flag: '<path d="M5 22V4M5 4h13l-2.5 4L18 12H5"/>',
+  rotate: '<path d="M4 12a8 8 0 1 0 2.5-5.8L3 9"/><path d="M3 4v5h5"/>',
+  save: '<path d="M5 3h11l3 3v15H5z"/><path d="M8 3v5h7"/><rect x="8" y="13" width="8" height="6"/>',
+  download: '<path d="M12 3v12M7 10l5 5 5-5M5 21h14"/>',
+  trash: '<path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13"/>',
+  activity: '<path d="M3 12h4l3 8 4-16 3 8h4"/>',
+  eye: '<path d="M2 12s3.5-7 10-7 10 7 10 7-3.5 7-10 7-10-7-10-7z"/><circle cx="12" cy="12" r="3"/>',
+  filter: '<path d="M3 5h18l-7 8v6l-4-2v-4z"/>',
+  check: '<path d="M4 12l5 5L20 6"/>',
+  chart: '<path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/>',
+};
+App.iconSvg = (name) =>
+  `<svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" ` +
+  `stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[name] || ""}</svg>`;
+
+/** Reemplaza <span data-icon="x"> por su SVG en un contenedor (o en todo el doc). */
+App.mountIcons = (root) => {
+  (root || document).querySelectorAll("[data-icon]").forEach((el) => {
+    if (!el.dataset.mounted) { el.innerHTML = App.iconSvg(el.dataset.icon); el.dataset.mounted = "1"; }
+  });
+};
+
+/** Titulo de la pestaña del navegador, reactivo al estado de sesion. */
+App.setTitle = (recording) => {
+  document.title = (recording ? "● Grabando — " : "") + "da Vinci Sim";
+};
+
+/* ---------------------------------------------------------------------------
  * Router de vistas (SPA por pestañas)
  * ------------------------------------------------------------------------- */
 App.router = {
@@ -229,15 +270,15 @@ App.router = {
 App.TASKS = [
   {
     id: "peg_transfer", label: "Peg Transfer", icon: "🔺", cameras: 2, targetSec: 300,
-    desc: "Transferir aros entre postes alternando ambos brazos. Evalua coordinacion bimanual, precision y economia de movimiento.",
+    desc: "Transferir aros entre postes alternando ambos brazos. Evalúa coordinación bimanual, precisión y economía de movimiento.",
   },
   {
-    id: "precision_cut", label: "Corte de precision", icon: "✂️", cameras: 2, targetSec: 240,
-    desc: "Seguir y cortar una trayectoria marcada sin salirse del margen. Evalua control fino y estabilidad.",
+    id: "precision_cut", label: "Corte de precisión", icon: "✂️", cameras: 2, targetSec: 240,
+    desc: "Seguir y cortar una trayectoria marcada sin salirse del margen. Evalúa control fino y estabilidad.",
   },
   {
     id: "suture", label: "Sutura simple", icon: "🧵", cameras: 2, targetSec: 420,
-    desc: "Pasar el hilo por los puntos objetivo en orden. Evalua destreza, planeacion y manejo de profundidad.",
+    desc: "Pasar el hilo por los puntos objetivo en orden. Evalúa destreza, planeación y manejo de profundidad.",
   },
 ];
 App.taskById = (id) => App.TASKS.find((t) => t.id === id);
@@ -247,11 +288,11 @@ App.taskById = (id) => App.TASKS.find((t) => t.id === id);
  * good: "high" = mas es mejor ; "low" = menos es mejor
  * ------------------------------------------------------------------------- */
 App.METRICS = [
-  { key: "completionTimeSec", label: "Tiempo de finalizacion", unit: "s", good: "low" },
-  { key: "economyOfMotion", label: "Economia de movimiento", unit: "%", good: "high" },
+  { key: "completionTimeSec", label: "Tiempo de finalización", unit: "s", good: "low" },
+  { key: "economyOfMotion", label: "Economía de movimiento", unit: "%", good: "high" },
   { key: "pathLengthTotal", label: "Longitud de trayectoria", unit: "m", good: "low" },
   { key: "smoothness", label: "Suavidad (anti-temblor)", unit: "/100", good: "high" },
-  { key: "bimanualSync", label: "Coordinacion bimanual", unit: "%", good: "high" },
+  { key: "bimanualSync", label: "Coordinación bimanual", unit: "%", good: "high" },
   { key: "errors", label: "Errores / colisiones", unit: "", good: "low" },
 ];
 

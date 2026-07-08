@@ -304,8 +304,24 @@
     if (c.statsTimer) { clearInterval(c.statsTimer); c.statsTimer = null; }
     if (c.controlDc) { try { c.controlDc.close(); } catch {} c.controlDc = null; }
     if (c.pc) { try { c.pc.close(); } catch {} c.pc = null; }
-    if (c.signalWs) { c.signalWs.onclose = null; try { c.signalWs.close(); } catch {} c.signalWs = null; }
-    if (!keepOverlay) { const ov = $(`overlay-${name}`); if (ov) ov.classList.remove("hidden"); }
+    if (c.signalWs) {
+      c.signalWs.onclose = c.signalWs.onerror = c.signalWs.onopen = c.signalWs.onmessage = null;
+      try { c.signalWs.close(); } catch {}
+      c.signalWs = null;
+    }
+    if (!keepOverlay) setOverlay(name, manualDisconnect ? "waiting" : "connecting");
+  }
+
+  function setOverlay(name, mode) {
+    const ov = $(`overlay-${name}`);
+    if (!ov) return;
+    if (mode === "connecting") {
+      ov.classList.remove("hidden");
+      ov.innerHTML = `<div class="spinner"></div><span>Conectando…</span>`;
+    } else if (mode === "waiting") {
+      ov.classList.remove("hidden");
+      ov.innerHTML = "Esperando video…";
+    }
   }
 
   function connectAll() {
@@ -313,7 +329,7 @@
     App.safety.setEstop(false);
     App.status.setConnection("connecting");
     connectPositions();
-    for (const name of ALL) connectArm(name);
+    for (const name of ALL) { setOverlay(name, "connecting"); connectArm(name); }
     startLoops();
     App.toast("Conectando a los brazos…");
   }
@@ -328,7 +344,7 @@
       teardownArm(name, false);
       setState(name, "—", "");
     }
-    if (posWs) { posWs.onclose = null; try { posWs.close(); } catch {} posWs = null; }
+    if (posWs) { posWs.onclose = posWs.onerror = posWs.onopen = posWs.onmessage = null; try { posWs.close(); } catch {} posWs = null; }
     App.status.setConnection("disconnected");
     log("Desconectado.");
     App.toast("Desconectado de los brazos.");

@@ -13,6 +13,15 @@
   App.history.init();
   App.router.init();
 
+  // Iconos SVG en la barra + iconos que generen los modulos al re-render
+  App.mountIcons();
+  App.bus.on("view", () => App.mountIcons());
+  App.bus.on("sessions", () => App.mountIcons());
+
+  // Titulo del navegador reactivo a la sesion (● Grabando)
+  App.setTitle(false);
+  App.bus.on("session-state", (st) => App.setTitle(st === "active"));
+
   // Barra global: conexion
   $("btnConnect").addEventListener("click", App.teleop.connectAll);
   $("btnDisconnect").addEventListener("click", App.teleop.disconnectAll);
