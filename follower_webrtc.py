@@ -104,7 +104,9 @@ class CameraTrack(VideoStreamTrack):
 # Utilidades
 # ---------------------------------------------------------------------------
 def make_ice_servers(args):
-    ice_servers = [RTCIceServer(urls=["stun:stun.l.google.com:19302"])]
+    # --lan omite STUN: en LAN pura, STUN solo agrega candidatos de IP publica
+    # inutiles (via el router) que ralentizan/ensucian la negociacion ICE.
+    ice_servers = [] if args.lan else [RTCIceServer(urls=["stun:stun.l.google.com:19302"])]
     if args.turn_url:
         ice_servers.append(
             RTCIceServer(urls=[args.turn_url], username=args.turn_user, credential=args.turn_pass)
@@ -388,6 +390,11 @@ def main():
         "--signal_url", required=True, help="ws(s)://HOST:8090/signal de la PC maestra"
     )
     parser.add_argument("--token", default=None, help="clave compartida (--token de leader_bridge)")
+    parser.add_argument(
+        "--lan", action="store_true",
+        help="Omite STUN (solo candidatos de red local). Usar en LAN pura: evita "
+             "candidatos de IP publica que desestabilizan la negociacion ICE.",
+    )
     parser.add_argument("--watchdog_timeout_ms", type=int, default=500)
     # TURN opcional (para NAT estricto entre paises)
     parser.add_argument("--turn_url", default=None, help="ej. turn:host:3478")

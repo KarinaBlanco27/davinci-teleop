@@ -21,13 +21,15 @@ App.SHORT = { left: "L", right: "R", general1: "Gen 1", general2: "Gen 2" };
 App.label = (name) => App.LABELS[name] || (name.charAt(0).toUpperCase() + name.slice(1));
 App.shortLabel = (name) => App.SHORT[name] || App.label(name);
 const MOTORS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"];
-const ICE_SERVERS = [{ urls: "stun:stun.l.google.com:19302" }];
 
 // Apunta a un leader_bridge remoto via ?server=wss://host  y clave via ?token=CLAVE.
 // (Con el frontend en Vercel/HTTPS el servidor debe ser wss:// por mixed-content.)
+// ?lan=1 omite STUN (usar en LAN pura junto con --lan del lado del follower: ambos
+// extremos deben coincidir, si no uno sigue anunciando el candidato de IP publica).
 const _params = new URLSearchParams(location.search);
 const SERVER_PARAM = _params.get("server");
 const TOKEN = _params.get("token") || "";
+const ICE_SERVERS = _params.get("lan") ? [] : [{ urls: "stun:stun.l.google.com:19302" }];
 const WS_BASE = SERVER_PARAM
   ? SERVER_PARAM.replace(/\/$/, "")
   : `${location.protocol === "https:" ? "wss" : "ws"}://${location.host}`;
