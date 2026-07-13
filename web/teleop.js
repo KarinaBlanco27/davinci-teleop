@@ -18,6 +18,10 @@
   let manualDisconnect = false;
 
   const BACKOFF = (n) => Math.min(500 * 2 ** n, 8000);
+  // "disconnected" suele ser transitorio (parpadeo de red) y WebRTC lo recupera
+  // solo la mayoria de las veces; solo si sigue asi tras esta espera se reconecta
+  // de verdad. "failed" es definitivo y no espera.
+  const DISCONNECT_GRACE_MS = 4000;
 
   function log(msg, cls = "") {
     const el = $("log");
@@ -74,7 +78,7 @@
       }
 
       conns[name] = { pc: null, signalWs: null, controlDc: null, leaderPos: {}, followerPos: {},
-                      statsTimer: null, reconnectTimer: null, attempts: 0 };
+                      statsTimer: null, reconnectTimer: null, attempts: 0, disconnectGrace: null };
     }
 
     document.querySelectorAll(".btn-fullscreen").forEach((btn) => {
@@ -194,9 +198,25 @@
       const cls = s === "connected" ? "ok" : (s === "failed" || s === "disconnected") ? "danger" : "warn";
       setState(name, s, cls);
       log(`[${name}] WebRTC: ${s}`, cls === "ok" ? "ok" : "");
-      if (s === "failed" || s === "disconnected") {
-        // Recuperar este brazo: cerrar y re-señalizar (nuevo offer)
+
+      if (s === "connected" && c.disconnectGrace) {
+        // Se recupero solo durante la espera: cancelar la reconexion pendiente.
+        clearTimeout(c.disconnectGrace);
+        c.disconnectGrace = null;
+      } else if (s === "failed") {
+        // Definitivo: ICE ya agoto sus reintentos internos. Reconectar ya.
+        if (c.disconnectGrace) { clearTimeout(c.disconnectGrace); c.disconnectGrace = null; }
         if (c.signalWs && c.signalWs.readyState === WebSocket.OPEN) c.signalWs.close();
+      } else if (s === "disconnected" && !c.disconnectGrace) {
+        // Puede ser un parpadeo transitorio: dar tiempo a que WebRTC lo recupere
+        // solo antes de tirar la conexion y renegociar desde cero.
+        c.disconnectGrace = setTimeout(() => {
+          c.disconnectGrace = null;
+          if (c.pc && c.pc.connectionState !== "connected") {
+            log(`[${name}] still disconnected after grace period, reconnecting…`, "warn");
+            if (c.signalWs && c.signalWs.readyState === WebSocket.OPEN) c.signalWs.close();
+          }
+        }, DISCONNECT_GRACE_MS);
       }
     };
 
@@ -301,6 +321,7 @@
   // --------------------------------------------------------------- teardown
   function teardownArm(name, keepOverlay) {
     const c = conns[name];
+    if (c.disconnectGrace) { clearTimeout(c.disconnectGrace); c.disconnectGrace = null; }
     if (c.statsTimer) { clearInterval(c.statsTimer); c.statsTimer = null; }
     if (c.controlDc) { try { c.controlDc.close(); } catch {} c.controlDc = null; }
     if (c.pc) { try { c.pc.close(); } catch {} c.pc = null; }
