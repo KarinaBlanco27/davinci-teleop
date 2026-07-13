@@ -13,15 +13,8 @@
 
   const conns = {}; // nombre -> estado por canal
   let posWs = null;
-  let posReconnect = null;
   let metronome = null;
   let manualDisconnect = false;
-
-  const BACKOFF = (n) => Math.min(500 * 2 ** n, 8000);
-  // "disconnected" suele ser transitorio (parpadeo de red) y WebRTC lo recupera
-  // solo la mayoria de las veces; solo si sigue asi tras esta espera se reconecta
-  // de verdad. "failed" es definitivo y no espera.
-  const DISCONNECT_GRACE_MS = 4000;
 
   function log(msg, cls = "") {
     const el = $("log");
@@ -78,7 +71,7 @@
       }
 
       conns[name] = { pc: null, signalWs: null, controlDc: null, leaderPos: {}, followerPos: {},
-                      statsTimer: null, reconnectTimer: null, attempts: 0, disconnectGrace: null };
+                      statsTimer: null };
     }
 
     document.querySelectorAll(".btn-fullscreen").forEach((btn) => {
@@ -126,13 +119,7 @@
     const setPos = (txt, st) => { const e = $("posState"); if (e) e.textContent = txt; App.status.setPositions(st); };
     posWs.onopen = () => setPos("reading", "reading");
     posWs.onerror = () => setPos("error", "error");
-    posWs.onclose = () => {
-      setPos("closed", "idle");
-      if (!manualDisconnect) { // reintentar
-        clearTimeout(posReconnect);
-        posReconnect = setTimeout(connectPositions, 2000);
-      }
-    };
+    posWs.onclose = () => setPos("closed", "idle");
     posWs.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
       if (msg.type === "positions" && conns[msg.arm]) {
@@ -147,18 +134,19 @@
     const c = conns[name];
     c.signalWs = new WebSocket(App.wsUrl("/signal", { room: name, peer: "browser" }));
     c.signalWs.onopen = async () => {
-      c.attempts = 0;
       setState(name, "signaling", "warn");
       log(`[${name}] signaling connected. Creating offer…`, "ok");
       await startWebRTC(name);
     };
     c.signalWs.onerror = () => { setState(name, "signal error", "danger"); };
-    c.signalWs.onclose = () => scheduleArmReconnect(name);
+    // Sin reconexion automatica: si la conexion se cae, recarga la pagina (F5).
+    // La reconexion agresiva causaba renegociaciones en cascada; el modelo simple
+    // (conectar una vez) es el que funcionaba de forma estable.
     c.signalWs.onmessage = async (ev) => {
       const data = JSON.parse(ev.data);
       if (data.type === "error" && data.error === "busy") {
         App.toast("Another console is already operating this system.", "danger");
-        manualDisconnect = true; // no reintentar
+        manualDisconnect = true;
         disconnectAll();
       } else if (data.type === "answer") {
         await c.pc.setRemoteDescription({ type: "answer", sdp: data.sdp });
@@ -167,19 +155,6 @@
         try { await c.pc.addIceCandidate(data.candidate); } catch (e) { log(`[${name}] ICE err: ${e}`, "err"); }
       }
     };
-  }
-
-  function scheduleArmReconnect(name) {
-    if (manualDisconnect) return;
-    const c = conns[name];
-    if (c.reconnectTimer) return;
-    const delay = BACKOFF(c.attempts++);
-    log(`[${name}] reconnecting in ${(delay / 1000).toFixed(1)} s…`, "");
-    c.reconnectTimer = setTimeout(() => {
-      c.reconnectTimer = null;
-      teardownArm(name, /*keepOverlay=*/false);
-      connectArm(name);
-    }, delay);
   }
 
   function sendSignal(name, obj) {
@@ -198,26 +173,8 @@
       const cls = s === "connected" ? "ok" : (s === "failed" || s === "disconnected") ? "danger" : "warn";
       setState(name, s, cls);
       log(`[${name}] WebRTC: ${s}`, cls === "ok" ? "ok" : "");
-
-      if (s === "connected" && c.disconnectGrace) {
-        // Se recupero solo durante la espera: cancelar la reconexion pendiente.
-        clearTimeout(c.disconnectGrace);
-        c.disconnectGrace = null;
-      } else if (s === "failed") {
-        // Definitivo: ICE ya agoto sus reintentos internos. Reconectar ya.
-        if (c.disconnectGrace) { clearTimeout(c.disconnectGrace); c.disconnectGrace = null; }
-        if (c.signalWs && c.signalWs.readyState === WebSocket.OPEN) c.signalWs.close();
-      } else if (s === "disconnected" && !c.disconnectGrace) {
-        // Puede ser un parpadeo transitorio: dar tiempo a que WebRTC lo recupere
-        // solo antes de tirar la conexion y renegociar desde cero.
-        c.disconnectGrace = setTimeout(() => {
-          c.disconnectGrace = null;
-          if (c.pc && c.pc.connectionState !== "connected") {
-            log(`[${name}] still disconnected after grace period, reconnecting…`, "warn");
-            if (c.signalWs && c.signalWs.readyState === WebSocket.OPEN) c.signalWs.close();
-          }
-        }, DISCONNECT_GRACE_MS);
-      }
+      // Sin reaccion automatica: solo reportamos el estado. Si se pierde la
+      // conexion, el operador recarga la pagina (modelo simple y estable).
     };
 
     c.pc.ontrack = (ev) => {
@@ -321,7 +278,6 @@
   // --------------------------------------------------------------- teardown
   function teardownArm(name, keepOverlay) {
     const c = conns[name];
-    if (c.disconnectGrace) { clearTimeout(c.disconnectGrace); c.disconnectGrace = null; }
     if (c.statsTimer) { clearInterval(c.statsTimer); c.statsTimer = null; }
     if (c.controlDc) { try { c.controlDc.close(); } catch {} c.controlDc = null; }
     if (c.pc) { try { c.pc.close(); } catch {} c.pc = null; }
@@ -358,10 +314,7 @@
   function disconnectAll() {
     manualDisconnect = true;
     stopLoops();
-    clearTimeout(posReconnect);
     for (const name of ALL) {
-      const c = conns[name];
-      if (c.reconnectTimer) { clearTimeout(c.reconnectTimer); c.reconnectTimer = null; }
       teardownArm(name, false);
       setState(name, "—", "");
     }

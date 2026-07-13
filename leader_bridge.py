@@ -122,7 +122,7 @@ async def positions_ws(request: web.Request) -> web.WebSocketResponse:
 
 async def signal_ws(request: web.Request) -> web.WebSocketResponse:
     """Relay de señalizacion por SALA: reenvia cada mensaje al OTRO peer de la misma sala.
-    Solo se admite UN peer 'browser' por sala (un operador a la vez)."""
+    Sin guardia de 'una sola consola' (rechazaba recargas legitimas del navegador)."""
     if not authorized(request):
         raise web.HTTPUnauthorized(text="token invalido")
     state: AppState = request.app["state"]
@@ -132,13 +132,6 @@ async def signal_ws(request: web.Request) -> web.WebSocketResponse:
     await ws.prepare(request)
 
     members = state.signal_rooms.setdefault(room, {})
-    if peer == "browser" and "browser" in members.values():
-        # Ya hay una consola operando esta sala: rechazar para evitar doble mando
-        await ws.send_str(json.dumps({"type": "error", "error": "busy"}))
-        await ws.close()
-        logger.warning(f"Señalizacion: segunda consola rechazada en sala '{room}'")
-        return ws
-
     members[ws] = peer
     logger.info(f"Señalizacion: peer '{peer}' entro a la sala '{room}' (total={len(members)})")
     try:

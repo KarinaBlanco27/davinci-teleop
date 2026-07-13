@@ -40,8 +40,6 @@ from lerobot.robots.so101_follower import SO101Follower, SO101FollowerConfig
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 logger = logging.getLogger("follower_webrtc")
 
-RECONNECT_DELAY_S = 3.0
-
 # --- Motor de evaluacion (vision + telemetria). Opcional: si falta algo, la
 # teleoperacion sigue funcionando sin metricas. ---
 try:
@@ -226,53 +224,48 @@ def build_camera_pc(source, name, args, log) -> RTCPeerConnection:
 
 
 # ---------------------------------------------------------------------------
-# Bucle de señalizacion con reintento + renegociacion (comun a brazos/camaras)
+# Señalizacion SIMPLE (una conexion, un peer) — modelo estable del commit que
+# funcionaba. Sin reconexion ni renegociacion automatica: si el navegador se
+# recarga, se reinicia follower_webrtc.py. Menos "magia" = menos fallos.
 # ---------------------------------------------------------------------------
-async def signaling_forever(name: str, args, log, make_pc):
-    """Mantiene la conexion de señalizacion viva para siempre. Cada 'offer'
-    recibido crea un peer NUEVO (renegociacion tras reconexion de la consola)."""
-    pc = None
-    while True:
-        try:
-            async with ClientSession() as session:
-                async with session.ws_connect(signal_url_for(args, name)) as ws:
-                    log.info(f"Señalizacion conectada (sala '{name}'). Esperando offer...")
+async def signaling_loop(pc, name, args, log):
+    async with ClientSession() as session:
+        async with session.ws_connect(signal_url_for(args, name)) as ws:
+            log.info(f"Señalizacion conectada (sala '{name}'). Esperando offer del navegador...")
 
-                    async for msg in ws:
-                        if msg.type != WSMsgType.TEXT:
-                            continue
-                        data = json.loads(msg.data)
+            async def send_signal(obj):
+                await ws.send_str(json.dumps(obj))
 
-                        if data.get("type") == "offer":
-                            if pc is not None:
-                                log.info("Nuevo offer: renegociando (peer anterior cerrado).")
-                                await pc.close()
-                            pc = make_pc()
-                            await pc.setRemoteDescription(
-                                RTCSessionDescription(sdp=data["sdp"], type="offer")
-                            )
-                            answer = await pc.createAnswer()
-                            await pc.setLocalDescription(answer)
-                            await ws.send_str(json.dumps(
-                                {"type": "answer", "sdp": pc.localDescription.sdp}
-                            ))
-                            log.info("Answer enviado. Conexion P2P estableciendose...")
+            @pc.on("icecandidate")
+            async def on_icecandidate(candidate):
+                if candidate:
+                    await send_signal({
+                        "type": "ice",
+                        "candidate": {
+                            "candidate": candidate.to_sdp(),
+                            "sdpMid": candidate.sdpMid,
+                            "sdpMLineIndex": candidate.sdpMLineIndex,
+                        },
+                    })
 
-                        elif data.get("type") == "ice" and data.get("candidate") and pc is not None:
-                            from aiortc.sdp import candidate_from_sdp
+            async for msg in ws:
+                if msg.type != WSMsgType.TEXT:
+                    continue
+                data = json.loads(msg.data)
+                if data.get("type") == "offer":
+                    await pc.setRemoteDescription(RTCSessionDescription(sdp=data["sdp"], type="offer"))
+                    answer = await pc.createAnswer()
+                    await pc.setLocalDescription(answer)
+                    await send_signal({"type": "answer", "sdp": pc.localDescription.sdp})
+                    log.info("Answer enviado. Conexion P2P estableciendose...")
+                elif data.get("type") == "ice" and data.get("candidate"):
+                    from aiortc.sdp import candidate_from_sdp
 
-                            c = data["candidate"]
-                            cand = candidate_from_sdp(c["candidate"].split(":", 1)[1])
-                            cand.sdpMid = c.get("sdpMid")
-                            cand.sdpMLineIndex = c.get("sdpMLineIndex")
-                            await pc.addIceCandidate(cand)
-        except asyncio.CancelledError:
-            break
-        except Exception as e:
-            log.warning(f"Señalizacion caida ({e}). Reintento en {RECONNECT_DELAY_S:.0f} s...")
-        await asyncio.sleep(RECONNECT_DELAY_S)
-    if pc is not None:
-        await pc.close()
+                    c = data["candidate"]
+                    cand = candidate_from_sdp(c["candidate"].split(":", 1)[1])
+                    cand.sdpMid = c.get("sdpMid")
+                    cand.sdpMLineIndex = c.get("sdpMLineIndex")
+                    await pc.addIceCandidate(cand)
 
 
 # ---------------------------------------------------------------------------
@@ -296,16 +289,15 @@ async def run_arm(cfg: dict, args):
     else:
         log.info(f"Brazo '{name}' sin camara (indice -1).")
 
-    # Un unico candado + estado de accion por ROBOT, compartido por todas las
-    # renegociaciones (clave para no colisionar en el puerto serial al reconectar).
+    # Un unico candado + estado de accion por ROBOT (serializa el puerto serial).
     io_lock = threading.Lock()
     latest = {"action": None}
+    pc = build_arm_pc(robot, source, name, args, log, io_lock, latest)
 
     try:
-        await signaling_forever(
-            name, args, log, lambda: build_arm_pc(robot, source, name, args, log, io_lock, latest)
-        )
+        await signaling_loop(pc, name, args, log)
     finally:
+        await pc.close()
         if source is not None:
             source.release()
         robot.disconnect()
@@ -318,9 +310,11 @@ async def run_camera(cfg: dict, args):
     h = cfg.get("cam_h") or args.height
     source = CameraSource(cfg["cam"], w, h, args.fps)
     log.info(f"Camara de vista '{name}' (indice {cfg['cam']}, {w}x{h}) lista.")
+    pc = build_camera_pc(source, name, args, log)
     try:
-        await signaling_forever(name, args, log, lambda: build_camera_pc(source, name, args, log))
+        await signaling_loop(pc, name, args, log)
     finally:
+        await pc.close()
         source.release()
 
 
