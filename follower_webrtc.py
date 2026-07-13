@@ -135,15 +135,12 @@ def handle_common_message(msg: dict, channel, log) -> bool:
 # ---------------------------------------------------------------------------
 # Construccion de peers (se recrean en cada renegociacion)
 # ---------------------------------------------------------------------------
-def build_arm_pc(robot, source, name, args, log) -> RTCPeerConnection:
+def build_arm_pc(robot, source, name, args, log, io_lock, latest) -> RTCPeerConnection:
+    # io_lock y latest son POR ROBOT (compartidos entre renegociaciones), para que
+    # dos peers solapados durante una reconexion no colisionen en el puerto serial.
     pc = RTCPeerConnection(RTCConfiguration(iceServers=make_ice_servers(args)))
     if source is not None:
         pc.addTrack(CameraTrack(source, name=name))
-
-    # El puerto serial NO es thread-safe: un unico candado serializa lectura
-    # (telemetria) y escritura (comandos) para evitar "Port is in use!".
-    io_lock = threading.Lock()
-    latest = {"action": None}  # ultima accion recibida (la aplica el bucle de escritura)
 
     @pc.on("datachannel")
     def on_datachannel(channel):
@@ -297,8 +294,15 @@ async def run_arm(cfg: dict, args):
     else:
         log.info(f"Brazo '{name}' sin camara (indice -1).")
 
+    # Un unico candado + estado de accion por ROBOT, compartido por todas las
+    # renegociaciones (clave para no colisionar en el puerto serial al reconectar).
+    io_lock = threading.Lock()
+    latest = {"action": None}
+
     try:
-        await signaling_forever(name, args, log, lambda: build_arm_pc(robot, source, name, args, log))
+        await signaling_forever(
+            name, args, log, lambda: build_arm_pc(robot, source, name, args, log, io_lock, latest)
+        )
     finally:
         if source is not None:
             source.release()
