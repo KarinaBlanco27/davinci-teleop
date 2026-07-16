@@ -15,6 +15,10 @@ import threading
 import time
 from pathlib import Path
 
+import numpy as np
+
+import cv2
+
 from . import config as cfgmod
 from .detector import ColorRingDetector, RingTracker, SideView, TopView
 from .events import PegTransferFSM
@@ -48,10 +52,15 @@ class MetricsEngine:
         self._frames = {}                            # canal -> (frame, t) mas reciente
         self._frames_lock = threading.Lock()
         self.recorders = {}                          # brazo -> TrajectoryRecorder
-        self.tracker = None
+        self.tracker = RingTracker(cfg.get("n_rings", 6))
         self.fsm = PegTransferFSM(cfg)
         self._last_z = None
         self._worker = None
+
+        # Overlay de depuracion: cuando esta activo, el worker corre aunque no haya
+        # sesion y annotate() dibuja lo detectado sobre el video saliente.
+        self.debug = False
+        self._annot = {"top": None, "side": None}    # ultimo resultado por rol
 
         if not self.top.calibrated:
             logger.warning("Vision SIN calibrar (falta homografia): corre calibrate.py. "
@@ -109,11 +118,14 @@ class MetricsEngine:
 
     # --------------------------------------------------------- ingesta de datos
     def offer_frame(self, channel: str, frame, t: float | None = None):
-        """Barato y sin bloqueo: solo guarda el frame mas reciente por canal."""
-        if not self.active or channel not in (self.roles.get("top"), self.roles.get("side")):
+        """Barato y sin bloqueo: solo guarda el frame mas reciente por canal.
+        Se copia el frame porque annotate() dibuja sobre el original despues."""
+        if not (self.active or self.debug):
+            return
+        if channel not in (self.roles.get("top"), self.roles.get("side")):
             return
         with self._frames_lock:
-            self._frames[channel] = (frame, t or time.time())
+            self._frames[channel] = (frame.copy(), t or time.time())
 
     def ingest_telemetry(self, arm: str, pos: dict, t: float | None = None):
         if not self.active:
@@ -135,7 +147,7 @@ class MetricsEngine:
     def _worker_loop(self):
         period = 1.0 / WORKER_HZ
         while True:
-            if not self.active:
+            if not (self.active or self.debug):
                 time.sleep(0.2)
                 continue
             t = time.time()
@@ -146,9 +158,21 @@ class MetricsEngine:
                 if top is not None:
                     pts = self.detector.detect(top[0])
                     self.tracker.update(self.top.to_cm(pts), top[1])
+                    self._annot["top"] = {
+                        "rings_px": pts,
+                        "tracks": {tid: tr["xy"] for tid, tr in self.tracker.tracks.items()},
+                    }
                 if side is not None:
-                    self._last_z = self.side.height_cm(self.detector.detect(side[0]))
-                self.fsm.tick(t, self.tracker, self._last_z, self._grip_closed())
+                    spts = self.detector.detect(side[0])
+                    self._last_z = self.side.height_cm(spts)
+                    self._annot["side"] = {
+                        "points": spts,
+                        "top_pt": min(spts, key=lambda p: p[1]) if spts else None,
+                        "z": self._last_z,
+                    }
+                # La FSM solo corre durante una sesion (no contar en modo debug suelto)
+                if self.active:
+                    self.fsm.tick(t, self.tracker, self._last_z, self._grip_closed())
             except Exception as e:
                 logger.error(f"Error en worker de vision: {e}")
             time.sleep(max(0.0, period - (time.time() - t)))
@@ -194,3 +218,101 @@ class MetricsEngine:
             "errors": self.fsm.errors,
             "transfers": self.fsm.transfers,
         }
+
+    # ------------------------------------------------- overlay de depuracion
+    def set_debug(self, on: bool):
+        """Activa/desactiva el overlay. Arranca el worker si hace falta (permite
+        depurar la deteccion sin tener una sesion de evaluacion activa)."""
+        self.debug = bool(on)
+        if self.debug and (self._worker is None or not self._worker.is_alive()):
+            self._worker = threading.Thread(target=self._worker_loop, daemon=True)
+            self._worker.start()
+        logger.info(f"Overlay de depuracion: {'ON' if self.debug else 'OFF'}")
+
+    def annotate(self, channel: str, frame):
+        """Dibuja sobre el frame SALIENTE lo que el detector esta viendo.
+        Se llama desde CameraTrack.recv; barato (usa resultados cacheados del worker)."""
+        if not self.debug:
+            return
+        try:
+            if channel == self.roles.get("top"):
+                self._draw_top(frame)
+            elif channel == self.roles.get("side"):
+                self._draw_side(frame)
+        except Exception as e:
+            logger.debug(f"annotate: {e}")
+
+    @staticmethod
+    def _ip(p):
+        return (int(round(p[0])), int(round(p[1])))
+
+    def _draw_top(self, frame):
+        board = self.cfg.get("board", {})
+        w_cm, h_cm = board.get("width_cm", 30.0), board.get("height_cm", 20.0)
+        mid_x = board.get("midline_x_cm", w_cm / 2)
+        place_r = self.cfg.get("place_radius_cm", 2.5)
+
+        # Contorno del tablero (ambar) y linea media (cian)
+        corners = self.top.to_px([(0, 0), (w_cm, 0), (w_cm, h_cm), (0, h_cm)])
+        cv2.polylines(frame, [np.array(corners, np.int32)], True, (0, 180, 255), 2)
+        mid = self.top.to_px([(mid_x, 0), (mid_x, h_cm)])
+        cv2.line(frame, self._ip(mid[0]), self._ip(mid[1]), (255, 200, 0), 2)
+
+        # Postes con su radio de colocacion (verde)
+        for peg in board.get("pegs", []):
+            c = self.top.to_px([tuple(peg)])[0]
+            edge = self.top.to_px([(peg[0] + place_r, peg[1])])[0]
+            r_px = max(3, int(round(abs(edge[0] - c[0]))))
+            cv2.circle(frame, self._ip(c), r_px, (0, 200, 0), 1)
+            cv2.circle(frame, self._ip(c), 3, (0, 200, 0), -1)
+
+        # Detecciones (magenta, visible sobre aros rojos) y tracks con id (blanco)
+        annot = self._annot.get("top") or {}
+        for (x, y, _a) in annot.get("rings_px", []):
+            cv2.circle(frame, (int(x), int(y)), 14, (255, 0, 255), 2)
+        for tid, xy in annot.get("tracks", {}).items():
+            p = self._ip(self.top.to_px([xy])[0])
+            cv2.putText(frame, f"#{tid}", (p[0] + 12, p[1] - 12),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
+
+        # Barra de estado
+        grips = self._grip_closed()
+        gl = "C" if grips.get("left") else ("O" if "left" in grips else "-")
+        gr = "C" if grips.get("right") else ("O" if "right" in grips else "-")
+        calib = "CAL" if self.top.calibrated else "SIN CALIBRAR (escala aprox)"
+        lines = [
+            f"[{calib}]  estado={self.fsm.state}  transf={self.fsm.transfers}  err={self.fsm.errors}",
+            f"grips L={gl} R={gr}   sesion={'SI' if self.active else 'no'}   z={'-' if self._last_z is None else round(self._last_z, 1)}",
+        ]
+        for i, txt in enumerate(lines):
+            cv2.putText(frame, txt, (8, 22 + i * 22), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55, (0, 0, 0), 3)
+            cv2.putText(frame, txt, (8, 22 + i * 22), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55, (0, 255, 255), 1)
+
+    def _draw_side(self, frame):
+        annot = self._annot.get("side") or {}
+        w = frame.shape[1]
+
+        if self.side.calibrated:
+            ty = int(round(self.side.table_y))
+            lift_y = int(round(self.side.table_y - self.cfg.get("lift_z_cm", 2.0) * self.side.px_per_cm))
+            cv2.line(frame, (0, ty), (w, ty), (0, 180, 255), 2)           # mesa (ambar)
+            cv2.line(frame, (0, lift_y), (w, lift_y), (255, 200, 0), 1)   # umbral lift (cian)
+            cv2.putText(frame, "mesa", (8, ty - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 180, 255), 1)
+            cv2.putText(frame, "lift", (8, lift_y - 6), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 200, 0), 1)
+        else:
+            cv2.putText(frame, "LATERAL SIN CALIBRAR (sin altura Z)", (8, 22),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.55, (0, 0, 255), 2)
+
+        for (x, y, _a) in annot.get("points", []):
+            cv2.circle(frame, (int(x), int(y)), 12, (255, 0, 255), 2)
+        tp = annot.get("top_pt")
+        if tp is not None:
+            cv2.drawMarker(frame, (int(tp[0]), int(tp[1])), (255, 255, 255),
+                           cv2.MARKER_CROSS, 16, 2)
+        z = annot.get("z")
+        cv2.putText(frame, f"z = {'-' if z is None else f'{z:.1f} cm'}",
+                    (8, frame.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 0, 0), 3)
+        cv2.putText(frame, f"z = {'-' if z is None else f'{z:.1f} cm'}",
+                    (8, frame.shape[0] - 12), cv2.FONT_HERSHEY_SIMPLEX, 0.7, (0, 255, 255), 1)

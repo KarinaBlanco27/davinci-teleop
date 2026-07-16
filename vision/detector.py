@@ -57,6 +57,17 @@ class TopView:
             out = pts.reshape(-1, 2) / self.fallback_px_per_cm
         return [tuple(p) for p in out]
 
+    def to_px(self, cm_points: list) -> list:
+        """Proyeccion inversa (cm del tablero -> pixeles). Para el overlay de debug."""
+        if not cm_points:
+            return []
+        pts = np.array([[p[0], p[1]] for p in cm_points], dtype=np.float64).reshape(-1, 1, 2)
+        if self.calibrated:
+            out = cv2.perspectiveTransform(pts, np.linalg.inv(self.H)).reshape(-1, 2)
+        else:
+            out = pts.reshape(-1, 2) * self.fallback_px_per_cm
+        return [tuple(p) for p in out]
+
 
 class SideView:
     """Estima la altura Z (cm) del aro mas alto visible en la camara lateral."""

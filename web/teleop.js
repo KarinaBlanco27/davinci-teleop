@@ -186,7 +186,12 @@
     };
 
     c.controlDc = c.pc.createDataChannel("control");
-    c.controlDc.onopen = () => log(`[${name}] DataChannel open.`, "ok");
+    c.controlDc.onopen = () => {
+      log(`[${name}] DataChannel open.`, "ok");
+      // Sincronizar el estado del overlay de vision con el esclavo recien conectado
+      const dbg = $("chkVisionDebug");
+      if (dbg && dbg.checked) c.controlDc.send(JSON.stringify({ type: "vision_debug", on: true }));
+    };
     c.controlDc.onclose = () => log(`[${name}] DataChannel closed.`);
     c.controlDc.onmessage = (ev) => {
       const msg = JSON.parse(ev.data);
@@ -344,7 +349,19 @@
   }
 
   App.teleop = {
-    init() { buildUI(); log(`Console ready (${ARMS.length} arms: ${ARMS.join(", ")}).`); },
+    init() {
+      buildUI();
+      // Overlay de vision (debug): avisar al esclavo al cambiar el checkbox
+      const dbg = $("chkVisionDebug");
+      if (dbg) {
+        dbg.addEventListener("change", () => {
+          const sent = broadcast({ type: "vision_debug", on: dbg.checked });
+          if (!sent) App.toast("Not connected yet: overlay will sync when arms connect.", "warn");
+          else log(`Vision overlay ${dbg.checked ? "ON" : "OFF"} (sent to ${sent} channels).`, "ok");
+        });
+      }
+      log(`Console ready (${ARMS.length} arms: ${ARMS.join(", ")}).`);
+    },
     connectAll,
     disconnectAll,
     broadcast,

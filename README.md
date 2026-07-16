@@ -192,6 +192,14 @@ arrastres, colocacion fuera de clavija). Al finalizar, el esclavo calcula y envi
 Score global = ponderado (tiempo 20 · economia 20 · suavidad 20 · bimanual 15 ·
 errores 25; ajustable en `vision_config.json > weights`).
 
+**Overlay de depuracion visual:** dibuja sobre el video de las camaras cenital/lateral
+lo que el detector esta viendo (contorno del tablero, linea media, postes con su radio,
+aros detectados en magenta, ids de track, estado del FSM, altura Z y umbral de lift).
+Se activa con el checkbox **«Vision overlay (debug)»** de la consola (vista Operate) o
+arrancando el follower con `--debug`. Funciona aunque no haya sesion de evaluacion
+activa — ideal para ajustar el tablero fisico, los rangos HSV y los umbrales mirando
+en vivo. No afecta las metricas (la FSM solo cuenta durante una sesion).
+
 **Calibracion (una vez, en la PC esclava, con el follower detenido):**
 ```powershell
 cd examples\davinci_sim

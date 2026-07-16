@@ -91,7 +91,8 @@ class CameraTrack(VideoStreamTrack):
 
             frame = np.zeros((480, 640, 3), dtype="uint8")
         elif ENGINE is not None and self.name:
-            ENGINE.offer_frame(self.name, frame)
+            ENGINE.offer_frame(self.name, frame)      # copia interna para el detector
+            ENGINE.annotate(self.name, frame)         # overlay de debug (si esta activo)
         video_frame = VideoFrame.from_ndarray(frame, format="bgr24")
         video_frame.pts = pts
         video_frame.time_base = time_base
@@ -128,6 +129,9 @@ def handle_common_message(msg: dict, channel, log) -> bool:
         reply = ENGINE.handle_session(msg)
         if reply and channel.readyState == "open":
             channel.send(json.dumps(reply))
+        return True
+    if msg.get("type") == "vision_debug" and ENGINE is not None:
+        ENGINE.set_debug(bool(msg.get("on")))
         return True
     return False
 
@@ -319,6 +323,8 @@ async def run_camera(cfg: dict, args):
 
 
 async def run(args):
+    if ENGINE is not None and args.debug:
+        ENGINE.set_debug(True)
     tasks = [asyncio.create_task(run_arm(cfg, args)) for cfg in args.arm]
     if args.camera:
         tasks += [asyncio.create_task(run_camera(cfg, args)) for cfg in args.camera]
@@ -388,6 +394,11 @@ def main():
         "--lan", action="store_true",
         help="Omite STUN (solo candidatos de red local). Usar en LAN pura: evita "
              "candidatos de IP publica que desestabilizan la negociacion ICE.",
+    )
+    parser.add_argument(
+        "--debug", action="store_true",
+        help="Arranca con el overlay de depuracion de vision activado (tambien se "
+             "puede activar/desactivar desde la consola web).",
     )
     parser.add_argument("--watchdog_timeout_ms", type=int, default=500)
     # TURN opcional (para NAT estricto entre paises)
