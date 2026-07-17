@@ -68,6 +68,70 @@ class TopView:
             out = pts.reshape(-1, 2) * self.fallback_px_per_cm
         return [tuple(p) for p in out]
 
+    def set_homography(self, H):
+        """Fija la homografia en caliente (la usa ArucoBoard cada frame)."""
+        self.H = np.asarray(H, dtype=np.float64)
+        self.calibrated = True
+
+
+class ArucoBoard:
+    """Homografia AUTOMATICA a partir de 4 marcadores ArUco en las esquinas del tablero.
+
+    Cada frame detecta los marcadores; si estan los 4 ids esperados, recalcula la
+    homografia pixel->cm (mapeando el CENTRO de cada marcador a la esquina del tablero
+    en cm). Cachea la ultima homografia buena para tolerar oclusiones breves.
+    """
+
+    def __init__(self, cfg: dict):
+        a = cfg.get("aruco", {})
+        self.enabled = a.get("enabled", False)
+        self.ids = list(a.get("ids", [0, 1, 2, 3]))  # TL, TR, BR, BL
+        board = cfg.get("board", {})
+        w, h = board.get("width_cm", 30.0), board.get("height_cm", 22.0)
+        # coords de tablero (cm) de los centros de los marcadores, en el orden de ids
+        self.dst = np.array([[0, 0], [w, 0], [w, h], [0, h]], dtype=np.float64)
+        self._H = None
+        self._detector = None
+        self._dict = None
+        if not self.enabled:
+            return
+        try:
+            dict_id = getattr(cv2.aruco, a.get("dict", "DICT_4X4_50"))
+            self._dict = cv2.aruco.getPredefinedDictionary(dict_id)
+            # API nueva (>=4.7) vs vieja
+            try:
+                params = cv2.aruco.DetectorParameters()
+                self._detector = cv2.aruco.ArucoDetector(self._dict, params)
+            except AttributeError:
+                self._detector = None
+        except Exception:
+            self.enabled = False
+
+    def update(self, bgr):
+        """Detecta marcadores y actualiza la homografia si estan los 4.
+        Devuelve (corners, ids) para dibujar en el overlay, o None si desactivado."""
+        if not self.enabled:
+            return None
+        gray = cv2.cvtColor(bgr, cv2.COLOR_BGR2GRAY)
+        if self._detector is not None:
+            corners, ids, _ = self._detector.detectMarkers(gray)
+        else:
+            corners, ids, _ = cv2.aruco.detectMarkers(gray, self._dict)
+        if ids is None:
+            return corners, ids
+        flat = ids.flatten()
+        centers = {int(i): c.reshape(4, 2).mean(axis=0) for c, i in zip(corners, flat)}
+        if all(k in centers for k in self.ids):
+            src = np.array([centers[k] for k in self.ids], dtype=np.float64)
+            H, _ = cv2.findHomography(src, self.dst)
+            if H is not None:
+                self._H = H
+        return corners, ids
+
+    @property
+    def H(self):
+        return self._H
+
 
 class SideView:
     """Estima la altura Z (cm) del aro mas alto visible en la camara lateral."""

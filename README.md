@@ -200,7 +200,18 @@ arrancando el follower con `--debug`. Funciona aunque no haya sesion de evaluaci
 activa — ideal para ajustar el tablero fisico, los rangos HSV y los umbrales mirando
 en vivo. No afecta las metricas (la FSM solo cuenta durante una sesion).
 
-**Calibracion (una vez, en la PC esclava, con el follower detenido):**
+**Calibracion automatica con ArUco (recomendado):** en vez de la homografia manual,
+pon 4 marcadores ArUco en las esquinas del tablero y el sistema calcula la escala solo
+cada frame (tolera que muevas la camara). Genera la hoja imprimible:
+```powershell
+python -m vision.make_aruco --width_cm 30 --height_cm 22 --marker_cm 3
+```
+Imprimela **al 100%** (sin ajustar a pagina), monta el tablero de modo que los centros
+de los marcadores caigan en las esquinas, y listo — con el overlay veras `[ArUco OK]` y
+el contorno del tablero ajustado. Config en `vision_config.json > aruco` y `> board`
+(ancho/alto y las 12 posiciones de postes, 6 izq + 6 der).
+
+**Calibracion manual (alternativa, sin ArUco):**
 ```powershell
 cd examples\davinci_sim
 python -m vision.calibrate --top_index 2 --side_index 0 --width_cm 30 --height_cm 20 --ref_height_cm 5

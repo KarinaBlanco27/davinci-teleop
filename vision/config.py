@@ -14,16 +14,32 @@ DEFAULTS = {
     # Que canal de video cumple cada rol (nombres = salas de follower_webrtc)
     "cameras": {"top": "general1", "side": "general2"},
 
-    # Tablero peg transfer estandar FLS: 6 clavijas (cm, en coords del tablero).
-    # El origen (0,0) es la esquina superior-izquierda vista desde la camara cenital.
+    # Tablero peg transfer (cm, en coords del tablero). El origen (0,0) es la esquina
+    # superior-izquierda vista desde la camara cenital. 12 postes: 6 izquierda + 6 derecha
+    # (2 columnas x 3 filas por lado), tablero de 30 x 22 cm. AJUSTA estas posiciones a tu
+    # tablero real mirando el overlay de debug (los circulos verdes deben caer en los postes).
     "board": {
         "width_cm": 30.0,
-        "height_cm": 20.0,
+        "height_cm": 22.0,
         "midline_x_cm": 15.0,
-        "pegs": [[5.0, 5.0], [5.0, 10.0], [5.0, 15.0], [25.0, 5.0], [25.0, 10.0], [25.0, 15.0]],
+        "pegs": [
+            [5.0, 6.0], [5.0, 11.0], [5.0, 16.0], [10.0, 6.0], [10.0, 11.0], [10.0, 16.0],
+            [20.0, 6.0], [20.0, 11.0], [20.0, 16.0], [25.0, 6.0], [25.0, 11.0], [25.0, 16.0],
+        ],
+    },
+
+    # ArUco: 4 marcadores en las esquinas -> homografia automatica cada frame.
+    # ids en orden: sup-izq (0,0), sup-der (W,0), inf-der (W,H), inf-izq (0,H).
+    # Genera los marcadores con:  python -m vision.make_aruco --width_cm 30 --height_cm 22
+    "aruco": {
+        "enabled": True,
+        "dict": "DICT_4X4_50",
+        "ids": [0, 1, 2, 3],
+        "marker_cm": 3.0,
     },
 
     # Homografia pixel->cm de la camara cenital (3x3). None = sin calibrar.
+    # (Solo se usa como respaldo si NO se detectan los marcadores ArUco.)
     "homography": None,
 
     # Camara lateral: linea de la mesa (px) y escala vertical px/cm para estimar altura Z.

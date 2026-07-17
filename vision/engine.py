@@ -20,7 +20,7 @@ import numpy as np
 import cv2
 
 from . import config as cfgmod
-from .detector import ColorRingDetector, RingTracker, SideView, TopView
+from .detector import ArucoBoard, ColorRingDetector, RingTracker, SideView, TopView
 from .events import PegTransferFSM
 from .kinematics import (
     TrajectoryRecorder,
@@ -43,6 +43,7 @@ class MetricsEngine:
         self.detector = ColorRingDetector(cfg)
         self.top = TopView(cfg)
         self.side = SideView(cfg)
+        self.aruco = ArucoBoard(cfg)                 # homografia automatica (si hay marcadores)
 
         self.active = False
         self.session_id = None
@@ -128,7 +129,9 @@ class MetricsEngine:
             self._frames[channel] = (frame.copy(), t or time.time())
 
     def ingest_telemetry(self, arm: str, pos: dict, t: float | None = None):
-        if not self.active:
+        # En modo debug tambien se ingiere (para ver grips/estado en el overlay),
+        # pero solo durante una sesion cuentan las metricas finales.
+        if not (self.active or self.debug):
             return
         rec = self.recorders.get(arm)
         if rec is None:
@@ -156,11 +159,16 @@ class MetricsEngine:
                 side = self._frames.pop(self.roles.get("side"), None)
             try:
                 if top is not None:
+                    # Homografia automatica por ArUco (si detecta los 4 marcadores)
+                    aruco_res = self.aruco.update(top[0])
+                    if self.aruco.H is not None:
+                        self.top.set_homography(self.aruco.H)
                     pts = self.detector.detect(top[0])
                     self.tracker.update(self.top.to_cm(pts), top[1])
                     self._annot["top"] = {
                         "rings_px": pts,
                         "tracks": {tid: tr["xy"] for tid, tr in self.tracker.tracks.items()},
+                        "aruco": aruco_res,
                     }
                 if side is not None:
                     spts = self.detector.detect(side[0])
@@ -170,8 +178,9 @@ class MetricsEngine:
                         "top_pt": min(spts, key=lambda p: p[1]) if spts else None,
                         "z": self._last_z,
                     }
-                # La FSM solo corre durante una sesion (no contar en modo debug suelto)
-                if self.active:
+                # La FSM corre en sesion Y en debug (para ver la deteccion en vivo).
+                # fsm.start() la resetea al iniciar sesion, asi que el debug no contamina.
+                if self.active or self.debug:
                     self.fsm.tick(t, self.tracker, self._last_z, self._grip_closed())
             except Exception as e:
                 logger.error(f"Error en worker de vision: {e}")
@@ -266,8 +275,18 @@ class MetricsEngine:
             cv2.circle(frame, self._ip(c), r_px, (0, 200, 0), 1)
             cv2.circle(frame, self._ip(c), 3, (0, 200, 0), -1)
 
-        # Detecciones (magenta, visible sobre aros rojos) y tracks con id (blanco)
+        # Marcadores ArUco detectados (los dibuja OpenCV con su id)
         annot = self._annot.get("top") or {}
+        aruco_res = annot.get("aruco")
+        if aruco_res is not None:
+            corners, ids = aruco_res
+            if ids is not None and len(corners):
+                try:
+                    cv2.aruco.drawDetectedMarkers(frame, corners, ids)
+                except Exception:
+                    pass
+
+        # Detecciones (magenta, visible sobre aros rojos) y tracks con id (blanco)
         for (x, y, _a) in annot.get("rings_px", []):
             cv2.circle(frame, (int(x), int(y)), 14, (255, 0, 255), 2)
         for tid, xy in annot.get("tracks", {}).items():
@@ -279,7 +298,12 @@ class MetricsEngine:
         grips = self._grip_closed()
         gl = "C" if grips.get("left") else ("O" if "left" in grips else "-")
         gr = "C" if grips.get("right") else ("O" if "right" in grips else "-")
-        calib = "CAL" if self.top.calibrated else "SIN CALIBRAR (escala aprox)"
+        if self.aruco.enabled and self.aruco.H is not None:
+            calib = "ArUco OK"
+        elif self.top.calibrated:
+            calib = "CAL manual"
+        else:
+            calib = "SIN CALIBRAR (busca ArUco)" if self.aruco.enabled else "SIN CALIBRAR (escala aprox)"
         lines = [
             f"[{calib}]  estado={self.fsm.state}  transf={self.fsm.transfers}  err={self.fsm.errors}",
             f"grips L={gl} R={gr}   sesion={'SI' if self.active else 'no'}   z={'-' if self._last_z is None else round(self._last_z, 1)}",
