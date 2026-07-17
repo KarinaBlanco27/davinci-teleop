@@ -53,9 +53,11 @@ DEFAULTS = {
     "min_ring_area_px": 150,
     "n_rings": 6,
 
-    # Umbrales de la maquina de estados (cm)
-    "lift_z_cm": 2.0,
-    "place_radius_cm": 2.5,
+    # Umbrales de la maquina de estados
+    "lift_z_cm": 2.0,              # altura minima (cm) para considerar el aro "levantado"
+    "place_radius_cm": 2.5,        # radio (cm) para considerar el aro "cerca de un poste"
+    "pickup_window_s": 3.0,        # margen tras cerrar el gripper para detectar el pickup
+    "carry_min_speed_cm_s": 3.0,   # velocidad minima para considerar un aro "en movimiento"
 
     # Umbral de "pinza cerrada". Mira el valor del gripper en el overlay de debug con la
     # pinza abierta y cerrada, y pon el umbral entre ambos.
