@@ -57,8 +57,12 @@ DEFAULTS = {
     "lift_z_cm": 2.0,
     "place_radius_cm": 2.5,
 
-    # Umbral de "pinza cerrada" sobre el valor del motor gripper (0=cerrada..100=abierta aprox.)
+    # Umbral de "pinza cerrada". Mira el valor del gripper en el overlay de debug con la
+    # pinza abierta y cerrada, y pon el umbral entre ambos.
+    #  - Si CERRADA da un valor BAJO (default): usa gripper_closed_below.
+    #  - Si CERRADA da un valor ALTO: pon gripper_closed_above y deja below en null.
     "gripper_closed_below": 35.0,
+    "gripper_closed_above": None,
 
     # Pesos del score para peg transfer (deben sumar 1.0)
     "weights": {"time": 0.20, "economy": 0.20, "smoothness": 0.20, "bimanual": 0.15, "errors": 0.25},

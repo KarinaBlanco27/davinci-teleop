@@ -139,13 +139,23 @@ class MetricsEngine:
         rec.add(t or time.time(), pos)
 
     # -------------------------------------------------------------- worker CV
+    def _is_closed(self, v) -> bool:
+        """True si el gripper esta cerrado. Soporta ambas direcciones:
+        - gripper_closed_above: cerrado cuando v > umbral (gripper que sube al cerrar)
+        - gripper_closed_below (default): cerrado cuando v < umbral"""
+        if v is None:
+            return False
+        above = self.cfg.get("gripper_closed_above")
+        if above is not None:
+            return v > above
+        return v < self.cfg.get("gripper_closed_below", 35.0)
+
     def _grip_closed(self) -> dict:
-        thr = self.cfg.get("gripper_closed_below", 35.0)
-        out = {}
-        for arm, rec in self.recorders.items():
-            g = rec.last_gripper()
-            out[arm] = g is not None and g < thr
-        return out
+        return {arm: self._is_closed(rec.last_gripper()) for arm, rec in self.recorders.items()}
+
+    def _grip_values(self) -> dict:
+        """Valor crudo del gripper por brazo (para calibrar el umbral desde el overlay)."""
+        return {arm: rec.last_gripper() for arm, rec in self.recorders.items()}
 
     def _worker_loop(self):
         period = 1.0 / WORKER_HZ
@@ -295,9 +305,16 @@ class MetricsEngine:
                         cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
 
         # Barra de estado
-        grips = self._grip_closed()
-        gl = "C" if grips.get("left") else ("O" if "left" in grips else "-")
-        gr = "C" if grips.get("right") else ("O" if "right" in grips else "-")
+        above = self.cfg.get("gripper_closed_above")
+        rule = f">{above:.0f}=cerrado" if above is not None else f"<{self.cfg.get('gripper_closed_below', 35.0):.0f}=cerrado"
+        gv = self._grip_values()
+
+        def gtxt(arm):
+            v = gv.get(arm)
+            if v is None:
+                return f"{arm[0].upper()}=--"
+            return f"{arm[0].upper()}={v:.0f}({'C' if self._is_closed(v) else 'O'})"
+
         if self.aruco.enabled and self.aruco.H is not None:
             calib = "ArUco OK"
         elif self.top.calibrated:
@@ -306,7 +323,8 @@ class MetricsEngine:
             calib = "SIN CALIBRAR (busca ArUco)" if self.aruco.enabled else "SIN CALIBRAR (escala aprox)"
         lines = [
             f"[{calib}]  estado={self.fsm.state}  transf={self.fsm.transfers}  err={self.fsm.errors}",
-            f"grips L={gl} R={gr}   sesion={'SI' if self.active else 'no'}   z={'-' if self._last_z is None else round(self._last_z, 1)}",
+            f"grip {gtxt('left')} {gtxt('right')}  (umbral {rule})   "
+            f"z={'-' if self._last_z is None else round(self._last_z, 1)}",
         ]
         for i, txt in enumerate(lines):
             cv2.putText(frame, txt, (8, 22 + i * 22), cv2.FONT_HERSHEY_SIMPLEX,

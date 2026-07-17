@@ -23,6 +23,8 @@ class PegTransferFSM:
         self.state = "idle"            # idle | carrying
         self.start_side = None         # -1 izquierda, +1 derecha (de la linea media)
         self.low_since = None          # para detectar arrastre por la mesa
+        self.carried_id = None         # id del track del aro que se esta cargando
+        self.carried_xy = None         # ultima posicion conocida de ese aro
         self.transfers = 0
         self.errors = 0
         self.events = []               # [{"t": seg_desde_inicio, "label": str}]
@@ -32,6 +34,8 @@ class PegTransferFSM:
         self.state = "idle"
         self.start_side = None
         self.low_since = None
+        self.carried_id = None
+        self.carried_xy = None
         self.transfers = 0
         self.errors = 0
         self.events = []
@@ -56,14 +60,25 @@ class PegTransferFSM:
         if self.state == "idle":
             # pickup: alguna pinza cerrada y el aro despega de la mesa
             if any_grip and (lifted or active):
-                xy = active[1]["xy"] if active else None
-                self.start_side = self._side(xy[0]) if xy else None
+                if active:
+                    self.carried_id = active[0]
+                    self.carried_xy = active[1]["xy"]
+                    self.start_side = self._side(self.carried_xy[0])
+                else:
+                    self.carried_id = None
+                    self.carried_xy = None
+                    self.start_side = None
                 self.state = "carrying"
                 self.low_since = None
                 self._log(t, "pickup")
             return
 
-        # state == "carrying"
+        # state == "carrying": seguir el aro cargado por su id (o el mas activo como respaldo)
+        if self.carried_id is not None and self.carried_id in tracker.tracks:
+            self.carried_xy = tracker.tracks[self.carried_id]["xy"]
+        elif active is not None:
+            self.carried_xy = active[1]["xy"]
+
         if z_cm is not None:
             if not lifted:
                 if self.low_since is None:
@@ -77,8 +92,8 @@ class PegTransferFSM:
                 self.low_since = None
 
         if not any_grip:
-            # solto el aro: decidir si fue colocacion o caida
-            xy = active[1]["xy"] if active else None
+            # solto el aro: usar la ULTIMA posicion conocida del aro cargado
+            xy = self.carried_xy
             if lifted:
                 self.errors += 1
                 self._log(t, "drop")
@@ -96,3 +111,5 @@ class PegTransferFSM:
                 self._log(t, "released")
             self.state = "idle"
             self.start_side = None
+            self.carried_id = None
+            self.carried_xy = None
