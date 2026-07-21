@@ -56,7 +56,9 @@ DEFAULTS = {
     # Deteccion de transferencias por OCUPACION DE POSTES (PegTransferKinematic)
     "place_radius_cm": 2.5,        # radio (cm) para considerar un aro "sobre un poste"
     "seat_max_speed_cm_s": 2.0,    # un aro "asentado" en el poste va casi quieto
-    "seat_debounce_s": 0.4,        # anti-rebote de ocupacion (evita conteos por parpadeo)
+    "seat_debounce_s": 0.4,        # anti-rebote para OCUPAR un poste (rapido)
+    "vacate_debounce_s": 2.0,      # anti-rebote para VACIAR (lento): tolera que el brazo
+                                   # tape un aro asentado sin contarlo como quitado+recolocado
     "init_settle_s": 1.5,          # ventana inicial para fijar el estado de partida (no cuenta)
     "lift_z_cm": 2.0,              # altura minima (cm) para "levantado" (solo camara lateral)
 
@@ -75,11 +77,8 @@ DEFAULTS = {
     # que normalmente se deja apagada. Si la activas, calibra grasp_min_load con el 'ld'
     # del overlay (cerrado al vacio vs cerrado con aro).
     "grasp_min_load": 50.0,
-    # HANDOFF = un brazo suelta mientras el otro agarra dentro de esta ventana (s),
-    # con un aro cerca de la linea media. Valida la tecnica bimanual del peg transfer.
-    "handoff_window_s": 1.5,          # separacion max entre soltar(un brazo) y agarrar(el otro)
-    "handoff_midline_margin_cm": 5.0, # 'cerca de la linea media' = |x - midline| <= esto
-    "handoff_recent_s": 1.5,          # tolera oclusion: acepta si hubo aro en la linea media hace <= esto
+    # HANDOFF bimanual = AMBOS brazos agarraron el aro desde la ultima colocacion. No usa
+    # la linea media (el aro queda ocluido por los brazos en el centro), solo los agarres.
 
     # Pesos del score para peg transfer (deben sumar 1.0)
     "weights": {"time": 0.20, "economy": 0.20, "smoothness": 0.20, "bimanual": 0.15, "errors": 0.25},

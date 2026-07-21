@@ -3,16 +3,18 @@
 `PegTransferKinematic` combina lo mejor de dos mundos:
 
   1. CONTEO por OCUPACION DE POSTES (camara cenital) — robusto a los ids de track
-     inestables y al handoff bimanual: un aro asentado (quieto) sobre un poste lo
-     marca 'ocupado'; un poste que pasa de VACIO -> OCUPADO es una colocacion.
+     inestables: un aro asentado (quieto) sobre un poste lo marca 'ocupado'; un poste
+     que pasa de VACIO -> OCUPADO es una colocacion. Anti-rebote ASIMETRICO: ocupar es
+     rapido, vaciar es lento, para que un brazo que tapa un aro asentado no lo cuente
+     como quitado+recolocado (esto causaba sobreconteo masivo, COLOC=50 para 5 aros).
 
   2. VALIDACION DE TECNICA con la telemetria de los grippers:
-       - AGARRE REAL = pinza cerrada Y carga del motor >= grasp_min_load. Cerrar al
-         aire deja carga baja; sostener un aro deja carga alta. Distingue un agarre
-         de verdad de una pinza que descansa cerrada (elimina el "carrying" falso).
-       - HANDOFF = un brazo SUELTA mientras el otro AGARRA dentro de handoff_window_s,
-         con un aro cerca de la linea media. Es la tecnica que exige el peg transfer
-         (cambiar el aro de una pinza a la otra en el centro del circuito).
+       - AGARRE = pinza cerrada (por POSICION; la carga es opcional, ver grasp_min_load).
+       - HANDOFF BIMANUAL = AMBOS brazos agarraron el aro desde la ultima colocacion.
+         No se detecta el instante exacto del intercambio (el aro queda OCLUIDO por los
+         brazos en el centro), sino el hecho de que las dos pinzas lo tomaron durante la
+         transferencia. Es la tecnica del peg transfer (pasar el aro de una pinza a la
+         otra) y es inmune a la oclusion porque se apoya en los agarres, que si son fiables.
 
   Una COLOCACION precedida por un HANDOFF es una transferencia bimanual VALIDA. Las
   colocaciones sin handoff se cuentan aparte (tecnica incompleta), no como validas.
@@ -37,13 +39,13 @@ class PegTransferKinematic:
         self.mid_x = board.get("midline_x_cm", 15.0)
         self.place_r = cfg.get("place_radius_cm", 2.5)
         self.seat_speed = cfg.get("seat_max_speed_cm_s", 2.0)   # aro "asentado" = casi quieto
-        self.debounce_s = cfg.get("seat_debounce_s", 0.4)       # anti-rebote de ocupacion
+        self.seat_debounce_s = cfg.get("seat_debounce_s", 0.4)  # anti-rebote para OCUPAR (rapido)
+        # Anti-rebote para VACIAR: mucho mas lento, tolera que el brazo tape el aro sin
+        # contarlo como quitado+recolocado (elimina el sobreconteo por oclusion).
+        self.vacate_debounce_s = cfg.get("vacate_debounce_s", 2.0)
         self.init_settle_s = cfg.get("init_settle_s", 1.5)      # tiempo para fijar el estado inicial
         # Fusion cinematica
         self.grasp_min_load = cfg.get("grasp_min_load", 50.0)
-        self.handoff_window_s = cfg.get("handoff_window_s", 1.5)
-        self.handoff_margin = cfg.get("handoff_midline_margin_cm", 5.0)
-        self.handoff_recent_s = cfg.get("handoff_recent_s", 1.5)
         self._reset()
 
     def _reset(self):
@@ -60,12 +62,9 @@ class PegTransferKinematic:
         self._t0 = None
         self._init_until = None
         # estado de grippers
-        self._grasp = {}                 # brazo -> bool (agarre real en el tick previo)
-        self._last_rise = None           # (brazo, t) ultimo flanco de agarre
-        self._last_fall = None           # (brazo, t) ultimo flanco de soltar
-        self._last_handoff_key = None    # evita contar dos veces el mismo par soltar/agarrar
-        self._last_mid_t = None          # ultima vez que un aro estuvo cerca de la linea media
-        self._handoff_pending = False    # hubo handoff y aun no lo consume una colocacion
+        self._grasp = {}                 # brazo -> bool (agarre en el tick previo)
+        self._grabbed_since_place = {}   # brazo -> bool (agarro desde la ultima colocacion)
+        self._handoff_pending = False    # ambos brazos agarraron -> handoff, aun sin colocar
 
     def start(self, t0: float):
         self._reset()
@@ -96,54 +95,35 @@ class PegTransferKinematic:
                     return True
         return False
 
-    def _ring_near_midline(self, tracker) -> bool:
-        for tr in tracker.tracks.values():
-            if abs(tr["xy"][0] - self.mid_x) <= self.handoff_margin:
-                return True
-        return False
-
     # ------------------------------------------------------------- grippers
-    def _update_grippers(self, t: float, arms: dict, tracker):
-        """Detecta agarres reales (pos+carga) y handoffs (intercambio bimanual)."""
-        if self._ring_near_midline(tracker):
-            self._last_mid_t = t
+    def _update_grippers(self, t: float, arms: dict):
+        """Detecta agarres y handoff bimanual. El HANDOFF se infiere de que AMBOS
+        brazos hayan agarrado el aro desde la ultima colocacion — inmune a la oclusion
+        del aro en el centro durante el intercambio (que rompia la deteccion por
+        'aro en la linea media'). Los agarres son fiables; el handoff se apoya en ellos."""
         for name, st in arms.items():
             load = st.get("load")
-            # Agarre real: cerrado Y (con carga suficiente, o sin señal de carga -> degradado)
+            # Agarre: cerrado Y (con carga suficiente, o sin señal de carga -> degradado)
             grasp = bool(st.get("closed")) and (load is None or load >= self.grasp_min_load)
             prev = self._grasp.get(name, False)
-            if grasp and not prev:
+            if grasp and not prev:                       # flanco de agarre
                 self.grasps += 1
+                self._grabbed_since_place[name] = True
                 self._log(t, f"grasp_{name}")
-                self._last_rise = (name, t)
-                self._check_handoff(t)
+                self._maybe_handoff(t)
             elif prev and not grasp:
                 self._log(t, f"release_{name}")
-                self._last_fall = (name, t)
-                self._check_handoff(t)
             self._grasp[name] = grasp
 
-    def _check_handoff(self, t: float):
-        """Handoff = flanco de agarre en un brazo y de soltar en el OTRO, cercanos en
-        el tiempo, con un aro en la linea media (reciente, tolerando oclusion)."""
-        if self._last_rise is None or self._last_fall is None:
+    def _maybe_handoff(self, t: float):
+        """Si dos brazos distintos agarraron el aro desde la ultima colocacion, es un
+        handoff bimanual (se pasaron el aro de una pinza a la otra)."""
+        if self._handoff_pending:
             return
-        ra, rt = self._last_rise
-        fa, ft = self._last_fall
-        if ra == fa:                                    # mismo brazo: no es handoff
-            return
-        if abs(rt - ft) > self.handoff_window_s:        # muy separados en el tiempo
-            return
-        key = (ra, round(rt, 2), fa, round(ft, 2))
-        if key == self._last_handoff_key:               # ya contado
-            return
-        near = self._last_mid_t is not None and (t - self._last_mid_t) <= self.handoff_recent_s
-        if not near:                                    # el intercambio no fue en el centro
-            return
-        self._last_handoff_key = key
-        self.handoffs += 1
-        self._handoff_pending = True
-        self._log(t, f"handoff_{fa}->{ra}")
+        if sum(1 for g in self._grabbed_since_place.values() if g) >= 2:
+            self.handoffs += 1
+            self._handoff_pending = True
+            self._log(t, "handoff")
 
     # -------------------------------------------------------------------- tick
     def tick(self, t: float, tracker, arms: dict | None = None, z_cm=None, grip_closed=None):
@@ -155,7 +135,7 @@ class PegTransferKinematic:
         settling = self._init_until is not None and t < self._init_until
 
         if arms:
-            self._update_grippers(t, arms, tracker)
+            self._update_grippers(t, arms)
 
         for i, peg in enumerate(self.pegs):
             occ = self._peg_occupied(peg, tracker)
@@ -166,18 +146,22 @@ class PegTransferKinematic:
             if occ == self.occupied[i]:
                 self._cand[i] = None
                 continue
-            # cambio con anti-rebote
+            # Anti-rebote asimetrico: OCUPAR es rapido; VACIAR es lento (tolera que el
+            # brazo tape un aro asentado sin contarlo como quitado+recolocado).
+            deb = self.seat_debounce_s if occ else self.vacate_debounce_s
             if self._cand[i] is None or self._cand[i][0] != occ:
                 self._cand[i] = (occ, t)
-            elif t - self._cand[i][1] >= self.debounce_s:
+            elif t - self._cand[i][1] >= deb:
                 self.occupied[i] = occ
                 self._cand[i] = None
                 if occ:                                  # VACIO -> OCUPADO confirmado = una colocacion
                     self.transfers += 1
                     if self._handoff_pending:
                         self.valid_transfers += 1
-                        self._handoff_pending = False
                         self._log(t, f"placed_peg{i}_bimanual")
                     else:
                         self.no_handoff += 1
                         self._log(t, f"placed_peg{i}_sin_handoff")
+                    # nueva transferencia: reinicia el rastreo de manos y el handoff
+                    self._handoff_pending = False
+                    self._grabbed_since_place = {}
