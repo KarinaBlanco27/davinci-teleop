@@ -21,7 +21,7 @@ import cv2
 
 from . import config as cfgmod
 from .detector import ArucoBoard, ColorRingDetector, RingTracker, SideView, TopView
-from .events import PegTransferFSM
+from .events import PegTransferCounter
 from .kinematics import (
     TrajectoryRecorder,
     bimanual_score,
@@ -54,7 +54,7 @@ class MetricsEngine:
         self._frames_lock = threading.Lock()
         self.recorders = {}                          # brazo -> TrajectoryRecorder
         self.tracker = RingTracker(cfg.get("n_rings", 6))
-        self.fsm = PegTransferFSM(cfg)
+        self.fsm = PegTransferCounter(cfg)
         self._last_z = None
         self._worker = None
 
@@ -168,6 +168,14 @@ class MetricsEngine:
                 top = self._frames.pop(self.roles.get("top"), None)
                 side = self._frames.pop(self.roles.get("side"), None)
             try:
+                if side is not None:
+                    spts = self.detector.detect(side[0])
+                    self._last_z = self.side.height_cm(spts)
+                    self._annot["side"] = {
+                        "points": spts,
+                        "top_pt": min(spts, key=lambda p: p[1]) if spts else None,
+                        "z": self._last_z,
+                    }
                 if top is not None:
                     # Homografia automatica por ArUco (si detecta los 4 marcadores)
                     aruco_res = self.aruco.update(top[0])
@@ -180,18 +188,10 @@ class MetricsEngine:
                         "tracks": {tid: tr["xy"] for tid, tr in self.tracker.tracks.items()},
                         "aruco": aruco_res,
                     }
-                if side is not None:
-                    spts = self.detector.detect(side[0])
-                    self._last_z = self.side.height_cm(spts)
-                    self._annot["side"] = {
-                        "points": spts,
-                        "top_pt": min(spts, key=lambda p: p[1]) if spts else None,
-                        "z": self._last_z,
-                    }
-                # La FSM corre en sesion Y en debug (para ver la deteccion en vivo).
-                # fsm.start() la resetea al iniciar sesion, asi que el debug no contamina.
-                if self.active or self.debug:
-                    self.fsm.tick(t, self.tracker, self._last_z, self._grip_closed())
+                    # El contador SOLO avanza con un frame cenital fresco y homografia lista
+                    # (evita fijar un estado inicial 'todo vacio' antes de ver los aros).
+                    if (self.active or self.debug) and self.top.calibrated:
+                        self.fsm.tick(t, self.tracker, self._last_z, self._grip_closed())
             except Exception as e:
                 logger.error(f"Error en worker de vision: {e}")
             time.sleep(max(0.0, period - (time.time() - t)))
@@ -243,9 +243,14 @@ class MetricsEngine:
         """Activa/desactiva el overlay. Arranca el worker si hace falta (permite
         depurar la deteccion sin tener una sesion de evaluacion activa)."""
         self.debug = bool(on)
-        if self.debug and (self._worker is None or not self._worker.is_alive()):
-            self._worker = threading.Thread(target=self._worker_loop, daemon=True)
-            self._worker.start()
+        if self.debug:
+            # Baseline limpio: al activar debug (sin sesion) resetea el contador para
+            # que el estado inicial de los postes se fije de nuevo.
+            if not self.active:
+                self.fsm.start(time.time())
+            if self._worker is None or not self._worker.is_alive():
+                self._worker = threading.Thread(target=self._worker_loop, daemon=True)
+                self._worker.start()
         logger.info(f"Overlay de depuracion: {'ON' if self.debug else 'OFF'}")
 
     def annotate(self, channel: str, frame):
@@ -277,13 +282,15 @@ class MetricsEngine:
         mid = self.top.to_px([(mid_x, 0), (mid_x, h_cm)])
         cv2.line(frame, self._ip(mid[0]), self._ip(mid[1]), (255, 200, 0), 2)
 
-        # Postes con su radio de colocacion (verde)
-        for peg in board.get("pegs", []):
+        # Postes con su radio de colocacion. OCUPADO = relleno verde ; vacio = solo contorno.
+        occupied = getattr(self.fsm, "occupied", [])
+        for i, peg in enumerate(board.get("pegs", [])):
             c = self.top.to_px([tuple(peg)])[0]
             edge = self.top.to_px([(peg[0] + place_r, peg[1])])[0]
             r_px = max(3, int(round(abs(edge[0] - c[0]))))
-            cv2.circle(frame, self._ip(c), r_px, (0, 200, 0), 1)
-            cv2.circle(frame, self._ip(c), 3, (0, 200, 0), -1)
+            occ = i < len(occupied) and occupied[i]
+            cv2.circle(frame, self._ip(c), r_px, (0, 220, 0), -1 if occ else 1)
+            cv2.circle(frame, self._ip(c), 3, (0, 120, 0), -1)
 
         # Marcadores ArUco detectados (los dibuja OpenCV con su id)
         annot = self._annot.get("top") or {}
@@ -321,10 +328,11 @@ class MetricsEngine:
             calib = "CAL manual"
         else:
             calib = "SIN CALIBRAR (busca ArUco)" if self.aruco.enabled else "SIN CALIBRAR (escala aprox)"
+        lc, rc = self.fsm.side_counts() if hasattr(self.fsm, "side_counts") else (0, 0)
         lines = [
-            f"[{calib}]  estado={self.fsm.state}  transf={self.fsm.transfers}  err={self.fsm.errors}",
+            f"[{calib}]  aros IZQ={lc} DER={rc}   TRANSFERENCIAS={self.fsm.transfers}",
             f"grip {gtxt('left')} {gtxt('right')}  (umbral {rule})   "
-            f"z={'-' if self._last_z is None else round(self._last_z, 1)}",
+            f"sesion={'SI' if self.active else 'no(debug)'}",
         ]
         for i, txt in enumerate(lines):
             cv2.putText(frame, txt, (8, 22 + i * 22), cv2.FONT_HERSHEY_SIMPLEX,

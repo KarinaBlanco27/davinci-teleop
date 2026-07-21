@@ -53,11 +53,11 @@ DEFAULTS = {
     "min_ring_area_px": 150,
     "n_rings": 6,
 
-    # Umbrales de la maquina de estados
-    "lift_z_cm": 2.0,              # altura minima (cm) para considerar el aro "levantado"
-    "place_radius_cm": 2.5,        # radio (cm) para considerar el aro "cerca de un poste"
-    "pickup_window_s": 3.0,        # margen tras cerrar el gripper para detectar el pickup
-    "carry_min_speed_cm_s": 3.0,   # velocidad minima para considerar un aro "en movimiento"
+    # Deteccion de transferencias por OCUPACION DE POSTES (PegTransferCounter)
+    "place_radius_cm": 2.5,        # radio (cm) para considerar un aro "sobre un poste"
+    "seat_max_speed_cm_s": 2.0,    # un aro "asentado" en el poste va casi quieto
+    "seat_debounce_s": 0.4,        # anti-rebote de ocupacion (evita conteos por parpadeo)
+    "lift_z_cm": 2.0,              # altura minima (cm) para "levantado" (solo camara lateral)
 
     # Umbral de "pinza cerrada". Mira el valor del gripper en el overlay de debug con la
     # pinza abierta y cerrada, y pon el umbral entre ambos.

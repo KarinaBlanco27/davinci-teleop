@@ -17,6 +17,92 @@ Diseno robusto (sin depender de los ids de track, que son inestables con varios 
 import numpy as np
 
 
+class PegTransferCounter:
+    """Cuenta transferencias por OCUPACION DE POSTES — robusto al handoff bimanual,
+    a los ids de track inestables y al timing del gripper.
+
+    Idea: un aro asentado (quieto) sobre un poste lo marca 'ocupado'. Cuando un poste
+    pasa de VACIO -> OCUPADO (con anti-rebote) es que un aro acaba de colocarse ahi =
+    una transferencia. No usa el gripper ni sigue aros por id. Cuenta bien tanto un
+    sentido (todos los aros arrancan de un lado) como un circuito completo (ida y vuelta).
+    """
+
+    def __init__(self, cfg: dict):
+        board = cfg.get("board", {})
+        self.pegs = [tuple(p) for p in board.get("pegs", [])]
+        self.mid_x = board.get("midline_x_cm", 15.0)
+        self.place_r = cfg.get("place_radius_cm", 2.5)
+        self.seat_speed = cfg.get("seat_max_speed_cm_s", 2.0)   # aro "asentado" = casi quieto
+        self.debounce_s = cfg.get("seat_debounce_s", 0.4)       # anti-rebote de ocupacion
+        self.init_settle_s = cfg.get("init_settle_s", 1.5)      # tiempo para fijar el estado inicial
+        self._reset()
+
+    def _reset(self):
+        n = len(self.pegs)
+        self.occupied = [False] * n
+        self._cand = [None] * n     # (estado_candidato, t_desde)
+        self.transfers = 0
+        self.errors = 0
+        self.events = []
+        self._t0 = None
+        self._init_until = None
+
+    def start(self, t0: float):
+        self._reset()
+        self._t0 = t0
+        self._init_until = t0 + self.init_settle_s
+
+    @property
+    def state(self) -> str:
+        return f"{sum(self.occupied)}/{len(self.pegs)} postes"
+
+    def side_counts(self):
+        left = sum(1 for i, occ in enumerate(self.occupied) if occ and self.pegs[i][0] < self.mid_x)
+        right = sum(1 for i, occ in enumerate(self.occupied) if occ and self.pegs[i][0] >= self.mid_x)
+        return left, right
+
+    def _log(self, t, label):
+        self.events.append({"t": round(t - (self._t0 or t), 2), "label": label})
+
+    def _peg_occupied(self, peg, tracker) -> bool:
+        """True si hay un aro ASENTADO (dentro del radio y casi quieto) sobre el poste.
+        La condicion 'casi quieto' evita contar un aro que solo pasa por encima."""
+        for tr in tracker.tracks.values():
+            if np.hypot(tr["xy"][0] - peg[0], tr["xy"][1] - peg[1]) <= self.place_r:
+                dt = tr["t"] - tr["prev_t"]
+                v = np.hypot(tr["xy"][0] - tr["prev"][0], tr["xy"][1] - tr["prev"][1]) / dt if dt > 0 else 0.0
+                if v <= self.seat_speed:
+                    return True
+        return False
+
+    def tick(self, t: float, tracker, z_cm=None, grip_closed=None):
+        if self._t0 is None:
+            self._t0 = t
+            self._init_until = t + self.init_settle_s
+        # Durante el asentamiento inicial NO se cuenta: solo se fija el estado de partida
+        # (evita contar los aros que ya estaban en sus postes al arrancar).
+        settling = self._init_until is not None and t < self._init_until
+
+        for i, peg in enumerate(self.pegs):
+            occ = self._peg_occupied(peg, tracker)
+            if settling:
+                self.occupied[i] = occ
+                self._cand[i] = None
+                continue
+            if occ == self.occupied[i]:
+                self._cand[i] = None
+                continue
+            # cambio con anti-rebote
+            if self._cand[i] is None or self._cand[i][0] != occ:
+                self._cand[i] = (occ, t)
+            elif t - self._cand[i][1] >= self.debounce_s:
+                self.occupied[i] = occ
+                self._cand[i] = None
+                if occ:                          # VACIO -> OCUPADO confirmado = una colocacion
+                    self.transfers += 1
+                    self._log(t, f"placed_peg{i}")
+
+
 class PegTransferFSM:
     def __init__(self, cfg: dict):
         board = cfg.get("board", {})
