@@ -191,14 +191,17 @@ def build_arm_pc(robot, source, name, args, log, io_lock, latest) -> RTCPeerConn
             with io_lock:
                 obs = robot.get_observation()
                 pos = {k: v for k, v in obs.items() if k.endswith(".pos")}
-                # FASE 1: carga del motor del gripper (agarre real vs pinza al aire).
-                # Registro Present_Load: magnitud en los bits 0-9 (0-1000). Si falla,
-                # se omite y la FSM cae a deteccion por solo-cerrado (degradado).
-                try:
-                    raw = robot.bus.read("Present_Load", "gripper", normalize=False)
-                    pos["gripper.load"] = float(int(raw) & 0x3FF)
-                except Exception:
-                    pass
+                # FASE 1 (opcional, --gripper_load): carga del motor del gripper.
+                # En los STS3215 con aros ligeros la carga NO distingue agarre (solo
+                # sube al MOVERSE, no al sostener), asi que por defecto NO se lee: la
+                # FSM detecta agarre/handoff por POSICION del gripper (limpio: abierto
+                # ~99 vs cerrado <35). El read extra tambien contendia el bus serial.
+                if args.gripper_load:
+                    try:
+                        raw = robot.bus.read("Present_Load", "gripper", normalize=False)
+                        pos["gripper.load"] = float(int(raw) & 0x3FF)
+                    except Exception:
+                        pass
             return pos
 
         def write_action(action):
@@ -443,6 +446,13 @@ def main():
         "--debug", action="store_true",
         help="Arranca con el overlay de depuracion de vision activado (tambien se "
              "puede activar/desactivar desde la consola web).",
+    )
+    parser.add_argument(
+        "--gripper_load", action="store_true",
+        help="Lee la carga del motor del gripper (Present_Load) y la usa para el "
+             "agarre. Apagado por defecto: en los STS3215 con aros ligeros la carga no "
+             "distingue agarre y el read extra contiende el bus serial. La deteccion "
+             "por POSICION del gripper funciona sin esto.",
     )
     parser.add_argument("--watchdog_timeout_ms", type=int, default=500)
     # TURN opcional (para NAT estricto entre paises)

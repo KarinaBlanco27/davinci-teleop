@@ -213,13 +213,15 @@ arrancando el follower con `--debug`. Funciona aunque no haya sesion de evaluaci
 activa — ideal para ajustar el tablero fisico, los rangos HSV y los umbrales mirando
 en vivo. No afecta las metricas (solo cuentan durante una sesion).
 
-**Calibrar el umbral de agarre (`grasp_min_load`) — necesario en hardware:** con el
-overlay activo, mira el valor `ld` del gripper de cada brazo (es la carga del motor,
-0–1000). Cierra la pinza **al aire** y anota su `ld`; cierra la pinza **sujetando un aro**
-y anota su `ld`. Pon `vision_config.json > grasp_min_load` **entre** ambos valores. A
-partir de ahi el overlay marca `*` (agarre real) solo cuando sujeta un aro. Si tu firmware
-no reporta carga, `ld=--` y el sistema cae a deteccion por solo-cerrado (sigue contando
-colocaciones, pero sin distinguir agarre real ni validar handoff con carga).
+**Deteccion de agarre/handoff por POSICION (por defecto):** el sistema detecta el
+agarre y el handoff por la **posicion** del gripper (abierto ~99 vs cerrado <35, umbral
+`gripper_closed_below`), que es limpia y suficiente. En los STS3215 con aros ligeros la
+**carga** (`Present_Load`) NO sirve para esto: solo sube al moverse el motor, no al
+sostener el aro, y ademas su lectura contiende el bus serial. Por eso la carga esta
+**apagada por defecto**. Si tu hardware si da una carga util (aros pesados / pinza que
+aprieta), arranca el follower con `--gripper_load` y calibra `grasp_min_load` con el
+valor `ld` del overlay (cerrado al vacio vs cerrado con aro). El overlay marca `*` cuando
+confirma agarre.
 
 **Calibracion automatica con ArUco (recomendado):** en vez de la homografia manual,
 pon 4 marcadores ArUco en las esquinas del tablero y el sistema calcula la escala solo

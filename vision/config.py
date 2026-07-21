@@ -67,11 +67,13 @@ DEFAULTS = {
     "gripper_closed_below": 35.0,
     "gripper_closed_above": None,
 
-    # --- FASE 1: fusion cinematica (agarre real por carga + handoff bimanual) ---
-    # AGARRE REAL = pinza cerrada Y carga del motor del gripper >= grasp_min_load.
-    # Cerrar al aire deja carga baja; sostener un aro deja carga alta. Calibra este
-    # umbral mirando el valor 'ld' en el overlay: cierra al vacio y cierra con un aro,
-    # y pon grasp_min_load entre ambos. (La carga es 0-1000; None = no hay señal.)
+    # --- FASE 1: fusion cinematica (handoff bimanual por POSICION del gripper) ---
+    # Por defecto el AGARRE se detecta por POSICION (abierto ~99 vs cerrado <35): es
+    # limpio y suficiente para los flancos abrir/cerrar del handoff. La carga del motor
+    # (grasp_min_load) SOLO se usa si arrancas el follower con --gripper_load; en los
+    # STS3215 con aros ligeros la carga no distingue agarre (solo sube al moverse), asi
+    # que normalmente se deja apagada. Si la activas, calibra grasp_min_load con el 'ld'
+    # del overlay (cerrado al vacio vs cerrado con aro).
     "grasp_min_load": 50.0,
     # HANDOFF = un brazo suelta mientras el otro agarra dentro de esta ventana (s),
     # con un aro cerca de la linea media. Valida la tecnica bimanual del peg transfer.
