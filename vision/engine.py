@@ -285,6 +285,19 @@ class MetricsEngine:
     def _ip(p):
         return (int(round(p[0])), int(round(p[1])))
 
+    @staticmethod
+    def _draw_status_panel(frame, lines, color=(0, 255, 255)):
+        """Franja oscura semitransparente arriba + texto de una sola pasada (antialias).
+        Legible sobre cualquier fondo y sin el 'doble' que produce el contorno negro."""
+        if not lines:
+            return
+        panel_h = min(12 + len(lines) * 22, frame.shape[0])
+        strip = frame[0:panel_h]
+        strip[:] = (strip * 0.35).astype(np.uint8)   # oscurece la franja (vista in-place)
+        for i, txt in enumerate(lines):
+            cv2.putText(frame, txt, (8, 24 + i * 22), cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55, color, 1, cv2.LINE_AA)
+
     def _draw_top(self, frame):
         board = self.cfg.get("board", {})
         w_cm, h_cm = board.get("width_cm", 30.0), board.get("height_cm", 20.0)
@@ -349,19 +362,17 @@ class MetricsEngine:
         else:
             calib = "SIN CALIBRAR (busca ArUco)" if self.aruco.enabled else "SIN CALIBRAR (escala aprox)"
         lc, rc = self.fsm.side_counts() if hasattr(self.fsm, "side_counts") else (0, 0)
-        gmin = getattr(self.fsm, "grasp_min_load", 0.0)
         lines = [
             f"[{calib}]  aros IZQ={lc} DER={rc}   COLOC={self.fsm.transfers} "
             f"(validas={self.fsm.valid_transfers} sin_handoff={self.fsm.no_handoff})",
             f"handoffs={self.fsm.handoffs}  agarres={self.fsm.grasps}   "
             f"sesion={'SI' if self.active else 'no(debug)'}",
-            f"grip {gtxt('left')} {gtxt('right')}  (cerr {rule}, agarre real ld>={gmin:.0f})",
+            f"grip {gtxt('left')} {gtxt('right')}  (cerrado {rule})",
         ]
-        for i, txt in enumerate(lines):
-            cv2.putText(frame, txt, (8, 22 + i * 22), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.55, (0, 0, 0), 3)
-            cv2.putText(frame, txt, (8, 22 + i * 22), cv2.FONT_HERSHEY_SIMPLEX,
-                        0.55, (0, 255, 255), 1)
+        # Franja oscura de fondo + texto de UNA sola pasada (antialias). Antes se
+        # dibujaba dos veces (contorno negro + relleno amarillo); la compresion de
+        # video lo mostraba "doble" (fantasma azul). Ahora se ve limpio y legible.
+        self._draw_status_panel(frame, lines)
 
     def _draw_side(self, frame):
         annot = self._annot.get("side") or {}
