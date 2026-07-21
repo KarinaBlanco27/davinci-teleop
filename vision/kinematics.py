@@ -41,15 +41,17 @@ class TrajectoryRecorder:
 
     def __init__(self):
         self._lock = threading.Lock()
-        self.t, self.xyz, self.grip = [], [], []
+        self.t, self.xyz, self.grip, self.load = [], [], [], []
 
     def add(self, t: float, pos: dict):
         p = fk_effector(pos)
         g = pos.get("gripper.pos", 0.0)
+        ld = pos.get("gripper.load")  # magnitud de carga 0-1000 (None si no llega)
         with self._lock:
             self.t.append(t)
             self.xyz.append(p)
             self.grip.append(g)
+            self.load.append(ld)
 
     def arrays(self):
         with self._lock:
@@ -60,6 +62,10 @@ class TrajectoryRecorder:
     def last_gripper(self):
         with self._lock:
             return self.grip[-1] if self.grip else None
+
+    def last_load(self):
+        with self._lock:
+            return self.load[-1] if self.load else None
 
     def path_length_so_far(self) -> float:
         _, P, _ = self.arrays()

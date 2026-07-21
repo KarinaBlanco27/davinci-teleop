@@ -184,16 +184,3 @@ class RingTracker:
         for tid in [k for k, tr in self.tracks.items() if t - tr["t"] > self.LOST_SEC]:
             del self.tracks[tid]
         return self.tracks
-
-    def most_active(self, t: float, min_v: float = 0.0):
-        """(id, track) del aro con mayor velocidad reciente (>= min_v cm/s), o None.
-        min_v filtra el ruido de tracking: solo cuenta un aro que se mueve de verdad."""
-        best, best_v = None, min_v
-        for tid, tr in self.tracks.items():
-            dt = tr["t"] - tr["prev_t"]
-            if dt <= 0 or t - tr["t"] > 0.5:
-                continue
-            v = np.hypot(tr["xy"][0] - tr["prev"][0], tr["xy"][1] - tr["prev"][1]) / dt
-            if v > best_v:
-                best, best_v = (tid, tr), v
-        return best

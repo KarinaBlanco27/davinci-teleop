@@ -155,7 +155,16 @@ def build_arm_pc(robot, source, name, args, log, io_lock, latest) -> RTCPeerConn
         def read_positions():
             with io_lock:
                 obs = robot.get_observation()
-            return {k: v for k, v in obs.items() if k.endswith(".pos")}
+                pos = {k: v for k, v in obs.items() if k.endswith(".pos")}
+                # FASE 1: carga del motor del gripper (agarre real vs pinza al aire).
+                # Registro Present_Load: magnitud en los bits 0-9 (0-1000). Si falla,
+                # se omite y la FSM cae a deteccion por solo-cerrado (degradado).
+                try:
+                    raw = robot.bus.read("Present_Load", "gripper", normalize=False)
+                    pos["gripper.load"] = float(int(raw) & 0x3FF)
+                except Exception:
+                    pass
+            return pos
 
         def write_action(action):
             with io_lock:

@@ -172,41 +172,63 @@ New-NetFirewallRule -DisplayName "LeRobot 8090" -Direction Inbound -Protocol TCP
 El paquete `vision/` corre DENTRO de `follower_webrtc.py` (PC esclava) sin afectar
 la teleoperacion: el analisis va en un hilo aparte a ~12 Hz.
 
-**Como funciona:** al pulsar «Iniciar sesion» (vista Evaluacion o Modo Oculus), el
-navegador avisa al esclavo por el DataChannel. El esclavo acumula telemetria de ambos
-brazos (cinematica directa → trayectoria 3D del efector) y procesa las camaras
-generales: la **cenital** (`general1`) da la posicion XY de los aros (color HSV +
-homografia pixel→cm) y la **lateral** (`general2`) la altura Z. Una maquina de estados
-detecta pickup → cruce → colocacion, y cuenta transferencias y errores (caidas,
-arrastres, colocacion fuera de clavija). Al finalizar, el esclavo calcula y envia:
+**Como funciona (Fase 1 — fusion cinematica + vision):** al pulsar «Iniciar sesion»
+(vista Evaluacion o Modo Oculus), el navegador avisa al esclavo por el DataChannel. El
+esclavo fusiona DOS fuentes:
+
+- **Telemetria de motores (50 Hz, sin oclusion):** posiciones de las 6 juntas de ambos
+  brazos → cinematica directa → trayectoria 3D del efector (para tiempo, economia,
+  suavidad y coordinacion). Ademas lee la **carga del motor del gripper**
+  (`Present_Load`): sostener un aro deja carga alta, cerrar al aire la deja baja → asi
+  distingue un **agarre real** de una pinza que descansa cerrada.
+- **Camara cenital (`general1`):** posicion XY de los aros (color HSV + homografia ArUco
+  pixel→cm) y **ocupacion de postes** — la verdad-terreno de donde acabo cada aro.
+
+`PegTransferKinematic` cuenta una **colocacion** cuando un poste pasa de VACIO→OCUPADO
+(aro asentado). Y valida la **tecnica bimanual**: detecta el **handoff** (un brazo suelta
+mientras el otro agarra, cerca de la linea media). Una colocacion precedida por un handoff
+es una **transferencia valida**; las colocaciones sin handoff se cuentan aparte (tecnica
+incompleta). Al finalizar, el esclavo calcula y envia:
 
 | Metrica | Fuente |
 |---|---|
 | Tiempo de finalizacion | reloj de sesion |
+| Transferencias validas (con handoff) | vision (ocupacion) + gripper (carga/handoff) |
+| Handoffs bimanuales / colocaciones sin handoff | gripper (carga + intercambio) |
 | Economia de movimiento (%) | telemetria (recta/recorrido por segmento) |
 | Longitud de trayectoria (m) | telemetria (cinematica directa) |
 | Suavidad /100 | telemetria (LDLJ, anti-temblor) |
 | Coordinacion bimanual (%) | telemetria (balance + correlacion de velocidad) |
-| Errores | vision (maquina de estados) |
+| Errores | vision + fusion |
 
 Score global = ponderado (tiempo 20 · economia 20 · suavidad 20 · bimanual 15 ·
 errores 25; ajustable en `vision_config.json > weights`).
 
 **Overlay de depuracion visual:** dibuja sobre el video de las camaras cenital/lateral
 lo que el detector esta viendo (contorno del tablero, linea media, postes con su radio,
-aros detectados en magenta, ids de track, estado del FSM, altura Z y umbral de lift).
+aros detectados en magenta, ids de track, contadores de colocaciones/handoffs, y por
+brazo el valor del gripper `pos(C/O)` + carga `ld` con `*` cuando hay agarre real).
 Se activa con el checkbox **«Vision overlay (debug)»** de la consola (vista Operate) o
 arrancando el follower con `--debug`. Funciona aunque no haya sesion de evaluacion
 activa — ideal para ajustar el tablero fisico, los rangos HSV y los umbrales mirando
-en vivo. No afecta las metricas (la FSM solo cuenta durante una sesion).
+en vivo. No afecta las metricas (solo cuentan durante una sesion).
+
+**Calibrar el umbral de agarre (`grasp_min_load`) — necesario en hardware:** con el
+overlay activo, mira el valor `ld` del gripper de cada brazo (es la carga del motor,
+0–1000). Cierra la pinza **al aire** y anota su `ld`; cierra la pinza **sujetando un aro**
+y anota su `ld`. Pon `vision_config.json > grasp_min_load` **entre** ambos valores. A
+partir de ahi el overlay marca `*` (agarre real) solo cuando sujeta un aro. Si tu firmware
+no reporta carga, `ld=--` y el sistema cae a deteccion por solo-cerrado (sigue contando
+colocaciones, pero sin distinguir agarre real ni validar handoff con carga).
 
 **Calibracion automatica con ArUco (recomendado):** en vez de la homografia manual,
 pon 4 marcadores ArUco en las esquinas del tablero y el sistema calcula la escala solo
 cada frame (tolera que muevas la camara). Genera la hoja imprimible:
 ```powershell
-python -m vision.make_aruco --width_cm 30 --height_cm 22 --marker_cm 3
+python -m vision.make_aruco --marker_cm 3 --copies 2
 ```
-Imprimela **al 100%** (sin ajustar a pagina), monta el tablero de modo que los centros
+Genera una hoja A4 con juegos de los 4 marcadores a tamaño real (recortalos y pegalos en
+las esquinas). Imprimela **al 100%** (sin ajustar a pagina); monta el tablero de modo que los centros
 de los marcadores caigan en las esquinas, y listo — con el overlay veras `[ArUco OK]` y
 el contorno del tablero ajustado. Config en `vision_config.json > aruco` y `> board`
 (ancho/alto y las 12 posiciones de postes, 6 izq + 6 der).
@@ -239,7 +261,7 @@ rangos HSV ajustables en `vision_config.json > hsv`).
 | `leader_bridge.py` | PC maestro | Lee los brazos maestros, sirve la web y la señalizacion (salas) |
 | `follower_webrtc.py` | PC esclavo | Un peer WebRTC por brazo/camara + motor de evaluacion |
 | `vision/engine.py` | PC esclavo | Orquesta la evaluacion (frames + telemetria → metricas) |
-| `vision/detector.py` · `events.py` | PC esclavo | Deteccion de aros por color, tracking y maquina de estados |
+| `vision/detector.py` · `events.py` | PC esclavo | Deteccion de aros (color+tracking) y fusion cinematica (ocupacion + agarre por carga + handoff) |
 | `vision/kinematics.py` · `metrics.py` | PC esclavo | Cinematica directa SO-101, metricas y score |
 | `vision/calibrate.py` | PC esclavo | Calibracion de camaras (homografia + escala Z) |
 | `web/` (core/teleop/session/history/oculus) | navegador | Consola del operador (multi-brazo, evaluacion, VR) |

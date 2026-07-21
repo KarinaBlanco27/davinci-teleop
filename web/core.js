@@ -292,6 +292,9 @@ App.taskById = (id) => App.TASKS.find((t) => t.id === id);
  * ------------------------------------------------------------------------- */
 App.METRICS = [
   { key: "completionTimeSec", label: "Completion time", unit: "s", good: "low" },
+  { key: "validTransfers", label: "Valid transfers (with handoff)", unit: "", good: "high" },
+  { key: "handoffs", label: "Bimanual handoffs", unit: "", good: "high" },
+  { key: "noHandoff", label: "Placements without handoff", unit: "", good: "low" },
   { key: "economyOfMotion", label: "Economy of motion", unit: "%", good: "high" },
   { key: "pathLengthTotal", label: "Path length", unit: "m", good: "low" },
   { key: "smoothness", label: "Smoothness (anti-tremor)", unit: "/100", good: "high" },

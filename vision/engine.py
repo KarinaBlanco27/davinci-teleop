@@ -21,7 +21,7 @@ import cv2
 
 from . import config as cfgmod
 from .detector import ArucoBoard, ColorRingDetector, RingTracker, SideView, TopView
-from .events import PegTransferCounter
+from .events import PegTransferKinematic
 from .kinematics import (
     TrajectoryRecorder,
     bimanual_score,
@@ -54,7 +54,7 @@ class MetricsEngine:
         self._frames_lock = threading.Lock()
         self.recorders = {}                          # brazo -> TrajectoryRecorder
         self.tracker = RingTracker(cfg.get("n_rings", 6))
-        self.fsm = PegTransferCounter(cfg)
+        self.fsm = PegTransferKinematic(cfg)
         self._last_z = None
         self._worker = None
 
@@ -150,12 +150,20 @@ class MetricsEngine:
             return v > above
         return v < self.cfg.get("gripper_closed_below", 35.0)
 
-    def _grip_closed(self) -> dict:
-        return {arm: self._is_closed(rec.last_gripper()) for arm, rec in self.recorders.items()}
-
     def _grip_values(self) -> dict:
         """Valor crudo del gripper por brazo (para calibrar el umbral desde el overlay)."""
         return {arm: rec.last_gripper() for arm, rec in self.recorders.items()}
+
+    def _grip_loads(self) -> dict:
+        """Carga (0-1000) del motor del gripper por brazo (para calibrar grasp_min_load)."""
+        return {arm: rec.last_load() for arm, rec in self.recorders.items()}
+
+    def _arms_state(self) -> dict:
+        """Estado que consume la FSM: {brazo: {"closed": bool, "load": float|None}}."""
+        return {
+            arm: {"closed": self._is_closed(rec.last_gripper()), "load": rec.last_load()}
+            for arm, rec in self.recorders.items()
+        }
 
     def _worker_loop(self):
         period = 1.0 / WORKER_HZ
@@ -191,7 +199,7 @@ class MetricsEngine:
                     # El contador SOLO avanza con un frame cenital fresco y homografia lista
                     # (evita fijar un estado inicial 'todo vacio' antes de ver los aros).
                     if (self.active or self.debug) and self.top.calibrated:
-                        self.fsm.tick(t, self.tracker, self._last_z, self._grip_closed())
+                        self.fsm.tick(t, self.tracker, self._arms_state(), self._last_z)
             except Exception as e:
                 logger.error(f"Error en worker de vision: {e}")
             time.sleep(max(0.0, period - (time.time() - t)))
@@ -221,6 +229,11 @@ class MetricsEngine:
             "pathLengthTotal": round(total_path, 2) if total_path is not None else None,
             "smoothness": round(sum(smooths) / len(smooths), 1) if smooths else None,
             "bimanualSync": round(bim, 1) if bim is not None else None,
+            "transfers": self.fsm.transfers,
+            "validTransfers": self.fsm.valid_transfers,
+            "noHandoff": self.fsm.no_handoff,
+            "handoffs": self.fsm.handoffs,
+            "grasps": self.fsm.grasps,
             "errors": self.fsm.errors,
         }
 
@@ -236,6 +249,8 @@ class MetricsEngine:
             "pathLengthTotal": round(total_path, 2),
             "errors": self.fsm.errors,
             "transfers": self.fsm.transfers,
+            "validTransfers": self.fsm.valid_transfers,
+            "handoffs": self.fsm.handoffs,
         }
 
     # ------------------------------------------------- overlay de depuracion
@@ -315,12 +330,17 @@ class MetricsEngine:
         above = self.cfg.get("gripper_closed_above")
         rule = f">{above:.0f}=cerrado" if above is not None else f"<{self.cfg.get('gripper_closed_below', 35.0):.0f}=cerrado"
         gv = self._grip_values()
+        gl = self._grip_loads()
+        grasp = getattr(self.fsm, "_grasp", {})  # agarre real por brazo (cerrado + carga)
 
         def gtxt(arm):
             v = gv.get(arm)
             if v is None:
                 return f"{arm[0].upper()}=--"
-            return f"{arm[0].upper()}={v:.0f}({'C' if self._is_closed(v) else 'O'})"
+            ld = gl.get(arm)
+            lt = "--" if ld is None else f"{ld:.0f}"
+            mark = "*" if grasp.get(arm) else " "  # * = agarre real confirmado
+            return f"{arm[0].upper()}={v:.0f}({'C' if self._is_closed(v) else 'O'}) ld={lt}{mark}"
 
         if self.aruco.enabled and self.aruco.H is not None:
             calib = "ArUco OK"
@@ -329,10 +349,13 @@ class MetricsEngine:
         else:
             calib = "SIN CALIBRAR (busca ArUco)" if self.aruco.enabled else "SIN CALIBRAR (escala aprox)"
         lc, rc = self.fsm.side_counts() if hasattr(self.fsm, "side_counts") else (0, 0)
+        gmin = getattr(self.fsm, "grasp_min_load", 0.0)
         lines = [
-            f"[{calib}]  aros IZQ={lc} DER={rc}   TRANSFERENCIAS={self.fsm.transfers}",
-            f"grip {gtxt('left')} {gtxt('right')}  (umbral {rule})   "
+            f"[{calib}]  aros IZQ={lc} DER={rc}   COLOC={self.fsm.transfers} "
+            f"(validas={self.fsm.valid_transfers} sin_handoff={self.fsm.no_handoff})",
+            f"handoffs={self.fsm.handoffs}  agarres={self.fsm.grasps}   "
             f"sesion={'SI' if self.active else 'no(debug)'}",
+            f"grip {gtxt('left')} {gtxt('right')}  (cerr {rule}, agarre real ld>={gmin:.0f})",
         ]
         for i, txt in enumerate(lines):
             cv2.putText(frame, txt, (8, 22 + i * 22), cv2.FONT_HERSHEY_SIMPLEX,

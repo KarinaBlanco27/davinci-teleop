@@ -53,10 +53,11 @@ DEFAULTS = {
     "min_ring_area_px": 150,
     "n_rings": 6,
 
-    # Deteccion de transferencias por OCUPACION DE POSTES (PegTransferCounter)
+    # Deteccion de transferencias por OCUPACION DE POSTES (PegTransferKinematic)
     "place_radius_cm": 2.5,        # radio (cm) para considerar un aro "sobre un poste"
     "seat_max_speed_cm_s": 2.0,    # un aro "asentado" en el poste va casi quieto
     "seat_debounce_s": 0.4,        # anti-rebote de ocupacion (evita conteos por parpadeo)
+    "init_settle_s": 1.5,          # ventana inicial para fijar el estado de partida (no cuenta)
     "lift_z_cm": 2.0,              # altura minima (cm) para "levantado" (solo camara lateral)
 
     # Umbral de "pinza cerrada". Mira el valor del gripper en el overlay de debug con la
@@ -65,6 +66,18 @@ DEFAULTS = {
     #  - Si CERRADA da un valor ALTO: pon gripper_closed_above y deja below en null.
     "gripper_closed_below": 35.0,
     "gripper_closed_above": None,
+
+    # --- FASE 1: fusion cinematica (agarre real por carga + handoff bimanual) ---
+    # AGARRE REAL = pinza cerrada Y carga del motor del gripper >= grasp_min_load.
+    # Cerrar al aire deja carga baja; sostener un aro deja carga alta. Calibra este
+    # umbral mirando el valor 'ld' en el overlay: cierra al vacio y cierra con un aro,
+    # y pon grasp_min_load entre ambos. (La carga es 0-1000; None = no hay señal.)
+    "grasp_min_load": 50.0,
+    # HANDOFF = un brazo suelta mientras el otro agarra dentro de esta ventana (s),
+    # con un aro cerca de la linea media. Valida la tecnica bimanual del peg transfer.
+    "handoff_window_s": 1.5,          # separacion max entre soltar(un brazo) y agarrar(el otro)
+    "handoff_midline_margin_cm": 5.0, # 'cerca de la linea media' = |x - midline| <= esto
+    "handoff_recent_s": 1.5,          # tolera oclusion: acepta si hubo aro en la linea media hace <= esto
 
     # Pesos del score para peg transfer (deben sumar 1.0)
     "weights": {"time": 0.20, "economy": 0.20, "smoothness": 0.20, "bimanual": 0.15, "errors": 0.25},
