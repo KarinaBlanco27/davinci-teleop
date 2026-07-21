@@ -211,6 +211,15 @@ de los marcadores caigan en las esquinas, y listo — con el overlay veras `[ArU
 el contorno del tablero ajustado. Config en `vision_config.json > aruco` y `> board`
 (ancho/alto y las 12 posiciones de postes, 6 izq + 6 der).
 
+**Ajustar las posiciones de los postes (12 postes):** en vez de teclear coordenadas,
+usa el selector por clic (con el follower detenido y los ArUco visibles):
+```powershell
+python -m vision.pick_pegs --top_index 2
+```
+Haz clic en cada poste fisico; convierte cada clic a cm con la homografia y guarda todo
+en `vision_config.json > board.pegs`. Verifica luego con el overlay de debug que los
+circulos verdes caigan sobre los postes.
+
 **Calibracion manual (alternativa, sin ArUco):**
 ```powershell
 cd examples\davinci_sim
