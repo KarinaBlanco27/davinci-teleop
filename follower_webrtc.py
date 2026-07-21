@@ -56,6 +56,15 @@ except Exception as e:  # deps faltantes, config rota, etc.
 # Camara compartida: el dispositivo se abre UNA vez y sobrevive renegociaciones
 # ---------------------------------------------------------------------------
 class CameraSource:
+    """Camara con hilo captador propio. El bloqueante cap.read() vive AISLADO en un
+    hilo de fondo; read() solo devuelve el ultimo frame en memoria (nunca bloquea).
+
+    Asi, si una camara USB se cuelga o se satura el bus, solo se degrada ESA camara
+    (frames repetidos/negros) — el event loop de asyncio sigue vivo y la teleoperacion
+    y las demas camaras no se ven afectadas. Antes, cap.read() corria dentro del
+    coroutine recv() y una camara colgada congelaba TODO el proceso (consent expired).
+    """
+
     def __init__(self, index, width, height, fps):
         # En Windows CAP_DSHOW suele ser mas estable
         self.cap = cv2.VideoCapture(index, cv2.CAP_DSHOW)
@@ -64,13 +73,39 @@ class CameraSource:
         self.cap.set(cv2.CAP_PROP_FPS, fps)
         if not self.cap.isOpened():
             raise RuntimeError(f"No se pudo abrir la camara index={index}")
+        self.index = index
         self._lock = threading.Lock()
+        self._latest = None          # (ok, frame) mas reciente
+        self._running = True
+        self._thread = threading.Thread(target=self._grab_loop, daemon=True)
+        self._thread.start()
+
+    def _grab_loop(self):
+        """Lee la camara continuamente. Aislado: si cap.read() se bloquea o falla, solo
+        se detiene este hilo, no el event loop."""
+        while self._running:
+            try:
+                ok, frame = self.cap.read()
+            except Exception:
+                ok, frame = False, None
+            with self._lock:
+                self._latest = (ok, frame)
+            if not ok:
+                time.sleep(0.05)     # camara con problemas: no quemar CPU reintentando
 
     def read(self):
+        """No bloqueante: devuelve una copia del ultimo frame captado (u (False, None)
+        si aun no hay ninguno). La copia evita que annotate() dibuje sobre el buffer."""
         with self._lock:
-            return self.cap.read()
+            latest = self._latest
+        if latest is None:
+            return False, None
+        ok, frame = latest
+        return (ok, frame.copy()) if ok and frame is not None else (False, None)
 
     def release(self):
+        self._running = False
+        self._thread.join(timeout=1.0)   # si esta atorado en cap.read(), no esperar mas
         with self._lock:
             self.cap.release()
 
