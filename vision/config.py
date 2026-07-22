@@ -59,7 +59,8 @@ DEFAULTS = {
     "seat_debounce_s": 0.4,        # anti-rebote para OCUPAR un poste (rapido)
     "vacate_debounce_s": 2.0,      # anti-rebote para VACIAR (lento): tolera que el brazo
                                    # tape un aro asentado sin contarlo como quitado+recolocado
-    "init_settle_s": 1.5,          # ventana inicial para fijar el estado de partida (no cuenta)
+    "init_settle_s": 2.5,          # ventana (desde el 1er frame procesado) para fijar que postes
+                                   # empiezan ocupados, sin contarlos. No transferir en estos seg.
     "lift_z_cm": 2.0,              # altura minima (cm) para "levantado" (solo camara lateral)
 
     # Umbral de "pinza cerrada". Mira el valor del gripper en el overlay de debug con la

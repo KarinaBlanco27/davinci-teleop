@@ -67,10 +67,13 @@ class PegTransferKinematic:
         self._grabbed_since_place = {}   # brazo -> bool (agarro desde la ultima colocacion)
         self._handoff_pending = False    # ambos brazos agarraron -> handoff, aun sin colocar
 
-    def start(self, t0: float):
+    def start(self, t0: float | None = None):
+        # NO se fija _t0 aqui: la ventana de arranque (settling, para fijar el baseline de
+        # postes ya ocupados) debe empezar en el PRIMER tick real — con homografia lista y
+        # aros ya detectados — no al activar el debug. Si arrancara aqui, los segundos que
+        # tardan ArUco y la camara en estar listos consumirian el settling y nunca se fijaria
+        # el baseline: los aros iniciales de la derecha se contarian como colocaciones (COLOC=12).
         self._reset()
-        self._t0 = t0
-        self._init_until = t0 + self.init_settle_s
 
     @property
     def state(self) -> str:
