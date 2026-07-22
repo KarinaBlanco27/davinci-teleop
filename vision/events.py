@@ -96,7 +96,7 @@ class PegTransferKinematic:
         return False
 
     # ------------------------------------------------------------- grippers
-    def _update_grippers(self, t: float, arms: dict):
+    def _update_grippers(self, t: float, arms: dict, settling: bool):
         """Detecta agarres y handoff bimanual. El HANDOFF se infiere de que AMBOS
         brazos hayan agarrado el aro desde la ultima colocacion — inmune a la oclusion
         del aro en el centro durante el intercambio (que rompia la deteccion por
@@ -106,14 +106,20 @@ class PegTransferKinematic:
             # Agarre: cerrado Y (con carga suficiente, o sin señal de carga -> degradado)
             grasp = bool(st.get("closed")) and (load is None or load >= self.grasp_min_load)
             prev = self._grasp.get(name, False)
-            if grasp and not prev:                       # flanco de agarre
+            # En el arranque (settling) NO se cuenta: solo se fija el estado de partida de
+            # cada gripper. Asi, si los brazos descansan con la pinza cerrada, ese "cerrado"
+            # inicial no se toma como un flanco de agarre (evita el handoff/valida fantasma).
+            if not settling and grasp and not prev:      # flanco de agarre
                 self.grasps += 1
                 self._grabbed_since_place[name] = True
                 self._log(t, f"grasp_{name}")
                 self._maybe_handoff(t)
-            elif prev and not grasp:
+            elif not settling and prev and not grasp:
                 self._log(t, f"release_{name}")
             self._grasp[name] = grasp
+        if settling:                                     # baseline limpio hasta terminar el arranque
+            self._grabbed_since_place = {}
+            self._handoff_pending = False
 
     def _maybe_handoff(self, t: float):
         """Si dos brazos distintos agarraron el aro desde la ultima colocacion, es un
@@ -135,7 +141,7 @@ class PegTransferKinematic:
         settling = self._init_until is not None and t < self._init_until
 
         if arms:
-            self._update_grippers(t, arms)
+            self._update_grippers(t, arms, settling)
 
         for i, peg in enumerate(self.pegs):
             occ = self._peg_occupied(peg, tracker)
@@ -156,7 +162,11 @@ class PegTransferKinematic:
                 self._cand[i] = None
                 if occ:                                  # VACIO -> OCUPADO confirmado = una colocacion
                     self.transfers += 1
-                    if self._handoff_pending:
+                    # VALIDA = ambos brazos agarraron el aro en ESTA transferencia. Se
+                    # calcula aqui directamente (no con un flag que podria filtrarse de
+                    # una transferencia a otra).
+                    bimanual = sum(1 for g in self._grabbed_since_place.values() if g) >= 2
+                    if bimanual:
                         self.valid_transfers += 1
                         self._log(t, f"placed_peg{i}_bimanual")
                     else:
