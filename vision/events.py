@@ -52,6 +52,7 @@ class PegTransferKinematic:
         n = len(self.pegs)
         self.occupied = [False] * n
         self._cand = [None] * n          # (estado_candidato, t_desde) por poste
+        self._ever_counted = [False] * n # cada poste cuenta UNA colocacion (anti-parpadeo)
         self.transfers = 0               # colocaciones (poste VACIO -> OCUPADO)
         self.valid_transfers = 0         # colocaciones precedidas por un handoff (tecnica correcta)
         self.no_handoff = 0              # colocaciones SIN handoff previo (tecnica incompleta)
@@ -90,7 +91,11 @@ class PegTransferKinematic:
         for tr in tracker.tracks.values():
             if np.hypot(tr["xy"][0] - peg[0], tr["xy"][1] - peg[1]) <= self.place_r:
                 dt = tr["t"] - tr["prev_t"]
-                v = np.hypot(tr["xy"][0] - tr["prev"][0], tr["xy"][1] - tr["prev"][1]) / dt if dt > 0 else 0.0
+                if dt <= 0:
+                    continue   # track recien creado (prev==xy): sin velocidad fiable, NO
+                               # afirmar 'asentado' (evita falsos asientos de aros en movimiento
+                               # a los que el tracker acaba de asignar un id nuevo)
+                v = np.hypot(tr["xy"][0] - tr["prev"][0], tr["xy"][1] - tr["prev"][1]) / dt
                 if v <= self.seat_speed:
                     return True
         return False
@@ -160,11 +165,12 @@ class PegTransferKinematic:
             elif t - self._cand[i][1] >= deb:
                 self.occupied[i] = occ
                 self._cand[i] = None
-                if occ:                                  # VACIO -> OCUPADO confirmado = una colocacion
+                # Cuenta SOLO la primera vez que este poste se ocupa (anti-parpadeo por
+                # oclusion: un aro ya colocado que el brazo tapa y reaparece no recuenta).
+                if occ and not self._ever_counted[i]:
+                    self._ever_counted[i] = True
                     self.transfers += 1
-                    # VALIDA = ambos brazos agarraron el aro en ESTA transferencia. Se
-                    # calcula aqui directamente (no con un flag que podria filtrarse de
-                    # una transferencia a otra).
+                    # VALIDA = ambos brazos agarraron el aro en ESTA transferencia.
                     bimanual = sum(1 for g in self._grabbed_since_place.values() if g) >= 2
                     if bimanual:
                         self.valid_transfers += 1
