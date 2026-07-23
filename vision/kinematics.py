@@ -103,8 +103,9 @@ def economy_of_motion(T: np.ndarray, P: np.ndarray) -> float | None:
     return float(np.clip(100.0 * direct / real, 0, 100))
 
 
-def smoothness_score(T: np.ndarray, P: np.ndarray) -> float | None:
-    """Suavidad 0-100 basada en LDLJ (log dimensionless jerk). Mas alto = menos temblor."""
+def ldlj(T: np.ndarray, P: np.ndarray) -> float | None:
+    """LDLJ crudo (log dimensionless jerk). Mas alto = menos temblor. None si faltan datos.
+    Es el valor SIN mapear; se usa para calibrar el rango del score de suavidad."""
     if len(T) < 10:
         return None
     v = np.gradient(P, T, axis=0)
@@ -115,9 +116,19 @@ def smoothness_score(T: np.ndarray, P: np.ndarray) -> float | None:
     if dur <= 0 or vpeak < 1e-4:
         return None
     integ = float(np.trapz(np.sum(j**2, axis=1), T))
-    ldlj = -math.log(max(dur**3 / vpeak**2 * integ, 1e-12))
-    # Mapeo empirico: LDLJ tipico entre -12 (muy tembloroso) y -4 (muy suave)
-    return float(np.clip(100.0 * (ldlj + 12.0) / 8.0, 0, 100))
+    return float(-math.log(max(dur**3 / vpeak**2 * integ, 1e-12)))
+
+
+# Rango empirico del mapeo LDLJ -> 0-100 (a calibrar con corridas reales, Paso 3).
+LDLJ_SHAKY, LDLJ_SMOOTH = -12.0, -4.0
+
+
+def smoothness_score(T: np.ndarray, P: np.ndarray) -> float | None:
+    """Suavidad 0-100 basada en LDLJ. Mas alto = menos temblor."""
+    val = ldlj(T, P)
+    if val is None:
+        return None
+    return float(np.clip(100.0 * (val - LDLJ_SHAKY) / (LDLJ_SMOOTH - LDLJ_SHAKY), 0, 100))
 
 
 def bimanual_score(TL, PL, TR, PR) -> float | None:

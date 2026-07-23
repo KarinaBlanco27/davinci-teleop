@@ -26,6 +26,7 @@ from .kinematics import (
     TrajectoryRecorder,
     bimanual_score,
     economy_of_motion,
+    ldlj,
     path_length,
     smoothness_score,
 )
@@ -223,6 +224,17 @@ class MetricsEngine:
         bim = None
         if "left" in arms and "right" in arms:
             bim = bimanual_score(*arms["left"], *arms["right"])
+
+        # Diagnostico de CALIBRACION (Paso 3): valores CRUDOS por brazo. Copia estas
+        # lineas de la consola del follower al terminar cada sesion de prueba.
+        for arm, (T, P) in arms.items():
+            raw = ldlj(T, P)
+            hz = (len(T) - 1) / (T[-1] - T[0]) if len(T) > 1 and T[-1] > T[0] else 0.0
+            logger.info(
+                f"[CALIB {arm}] LDLJ={raw:.2f} muestras={len(T)} hz={hz:.1f} "
+                f"suavidad={smoothness_score(T, P):.0f} economia={economy_of_motion(T, P)}"
+                if raw is not None else f"[CALIB {arm}] datos insuficientes ({len(T)} muestras)"
+            )
 
         return {
             "completionTimeSec": round(elapsed),
