@@ -11,8 +11,11 @@ import json
 from pathlib import Path
 
 DEFAULTS = {
-    # Que canal de video cumple cada rol (nombres = salas de follower_webrtc)
-    "cameras": {"top": "general1", "side": "general2"},
+    # Que canal de video cumple cada rol (nombres = salas de follower_webrtc).
+    # wrist_left/wrist_right = las camaras en las MUÑECAS de los brazos (para detectar
+    # el agarre/handoff por vision, independiente del bus serial). Suelen ser los mismos
+    # canales que los brazos ("left"/"right").
+    "cameras": {"top": "general1", "side": "general2", "wrist_left": "left", "wrist_right": "right"},
 
     # Tablero peg transfer (cm, en coords del tablero). El origen (0,0) es la esquina
     # superior-izquierda vista desde la camara cenital. 12 postes: 6 izquierda + 6 derecha
@@ -71,6 +74,17 @@ DEFAULTS = {
     #  - Si CERRADA da un valor ALTO: pon gripper_closed_above y deja below en null.
     "gripper_closed_below": 15.0,
     "gripper_closed_above": None,
+
+    # --- Fuente del AGARRE para el handoff ---
+    # "wrist": usa las camaras de muñeca (un aro sujeto llena la vista) -> robusto porque
+    #   NO depende del bus serial (que dropea lecturas del gripper). RECOMENDADO.
+    # "gripper": usa la posicion del gripper por telemetria (fragil si el serial falla).
+    "grasp_source": "wrist",
+    # Un aro esta SUJETO si su blob ocupa >= esta fraccion del area de la camara de muñeca
+    # y esta en la zona baja (la punta de la pinza). Calibra con el % que muestra el overlay
+    # de muñeca: mira el valor con la pinza vacia vs. sujetando un aro, y pon el umbral entre.
+    "wrist_grasp_area_frac": 0.05,
+    "wrist_grasp_min_y_frac": 0.30,   # el aro sujeto esta por debajo de este % de altura
 
     # --- FASE 1: fusion cinematica (handoff bimanual por POSICION del gripper) ---
     # Por defecto el AGARRE se detecta por POSICION (abierto ~99 vs cerrado <35): es

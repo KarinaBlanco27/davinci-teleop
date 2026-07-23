@@ -37,6 +37,33 @@ class ColorRingDetector:
         return out
 
 
+class WristGraspDetector:
+    """Detecta si la pinza SUJETA un aro usando la camara de su muñeca.
+
+    Un aro sujeto queda pegado a la punta de la pinza -> llena buena parte de la vista
+    (blob grande) y esta en la zona baja del cuadro. Un aro lejano (en un poste) se ve
+    pequeño y no cuenta. Es una señal de agarre INDEPENDIENTE del bus serial (viaja por el
+    canal de video), asi que es robusta a los drops del serial que rompen la telemetria del
+    gripper. El umbral de area se calibra mirando el % del overlay (pinza vacia vs. con aro).
+    """
+
+    def __init__(self, cfg: dict):
+        self.detector = ColorRingDetector(cfg)
+        self.area_frac = cfg.get("wrist_grasp_area_frac", 0.05)
+        self.min_y_frac = cfg.get("wrist_grasp_min_y_frac", 0.30)
+
+    def detect(self, bgr):
+        """Devuelve (holding: bool, area_frac: float, blob|None) del aro mas grande."""
+        h, w = bgr.shape[:2]
+        blobs = self.detector.detect(bgr)
+        if not blobs:
+            return False, 0.0, None
+        cx, cy, a = max(blobs, key=lambda b: b[2])       # blob mas grande
+        frac = a / float(h * w)
+        holding = frac >= self.area_frac and cy >= self.min_y_frac * h
+        return holding, frac, (cx, cy, a)
+
+
 class TopView:
     """Transforma detecciones de la camara cenital a coordenadas del tablero (cm)."""
 

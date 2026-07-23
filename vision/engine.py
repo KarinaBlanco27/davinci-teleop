@@ -20,7 +20,7 @@ import numpy as np
 import cv2
 
 from . import config as cfgmod
-from .detector import ArucoBoard, ColorRingDetector, RingTracker, SideView, TopView
+from .detector import ArucoBoard, ColorRingDetector, RingTracker, SideView, TopView, WristGraspDetector
 from .events import PegTransferKinematic
 from .kinematics import (
     TrajectoryRecorder,
@@ -41,11 +41,22 @@ WORKER_HZ = 12  # frecuencia de procesamiento de frames (independiente del strea
 class MetricsEngine:
     def __init__(self, cfg: dict):
         self.cfg = cfg
-        self.roles = cfg.get("cameras", {})          # {"top": "general1", "side": "general2"}
+        self.roles = cfg.get("cameras", {})          # {"top": ..., "side": ..., "wrist_left/right": ...}
         self.detector = ColorRingDetector(cfg)
         self.top = TopView(cfg)
         self.side = SideView(cfg)
         self.aruco = ArucoBoard(cfg)                 # homografia automatica (si hay marcadores)
+        # Agarre por camara de muñeca (robusto al bus serial). Mapea el CANAL de cada
+        # muñeca -> nombre de brazo, para saber que 'holding' pertenece a que brazo.
+        self.wrist = WristGraspDetector(cfg)
+        self.grasp_source = cfg.get("grasp_source", "wrist")
+        self._wrist_arm = {}                         # canal -> "left"/"right"
+        if self.roles.get("wrist_left"):
+            self._wrist_arm[self.roles["wrist_left"]] = "left"
+        if self.roles.get("wrist_right"):
+            self._wrist_arm[self.roles["wrist_right"]] = "right"
+        self._holding = {}                           # brazo -> bool (aro sujeto, por muñeca)
+        self._wrist_annot = {}                       # canal -> (holding, frac, blob)
 
         self.active = False
         self.session_id = None
@@ -126,7 +137,9 @@ class MetricsEngine:
         Se copia el frame porque annotate() dibuja sobre el original despues."""
         if not (self.active or self.debug):
             return
-        if channel not in (self.roles.get("top"), self.roles.get("side")):
+        wanted = (self.roles.get("top"), self.roles.get("side"),
+                  self.roles.get("wrist_left"), self.roles.get("wrist_right"))
+        if channel not in wanted:
             return
         with self._frames_lock:
             self._frames[channel] = (frame.copy(), t or time.time())
@@ -162,11 +175,19 @@ class MetricsEngine:
         return {arm: rec.last_load() for arm, rec in self.recorders.items()}
 
     def _arms_state(self) -> dict:
-        """Estado que consume la FSM: {brazo: {"closed": bool, "load": float|None}}."""
-        return {
-            arm: {"closed": self._is_closed(rec.last_gripper()), "load": rec.last_load()}
-            for arm, rec in self.recorders.items()
-        }
+        """Estado que consume la FSM: {brazo: {"closed": bool, "load": float|None}}.
+        'closed' = agarre. Con grasp_source="wrist" viene de la camara de muñeca (aro sujeto,
+        robusto al serial); con "gripper", de la posicion del gripper por telemetria."""
+        arms = set(self.recorders) | set(self._wrist_arm.values())
+        out = {}
+        for arm in arms:
+            rec = self.recorders.get(arm)
+            if self.grasp_source == "wrist":
+                closed = self._holding.get(arm, False)
+            else:
+                closed = self._is_closed(rec.last_gripper()) if rec else False
+            out[arm] = {"closed": closed, "load": rec.last_load() if rec else None}
+        return out
 
     def _worker_loop(self):
         period = 1.0 / WORKER_HZ
@@ -178,7 +199,16 @@ class MetricsEngine:
             with self._frames_lock:
                 top = self._frames.pop(self.roles.get("top"), None)
                 side = self._frames.pop(self.roles.get("side"), None)
+                wrists = {ch: self._frames.pop(ch, None) for ch in self._wrist_arm}
             try:
+                # Muñecas: aro sujeto por cada pinza (señal de agarre robusta al serial).
+                # 'holding' es sticky: si no llega frame nuevo, se conserva el ultimo estado.
+                for ch, pkt in wrists.items():
+                    if pkt is not None:
+                        arm = self._wrist_arm[ch]
+                        holding, frac, blob = self.wrist.detect(pkt[0])
+                        self._holding[arm] = holding
+                        self._wrist_annot[ch] = (holding, frac, blob)
                 if side is not None:
                     spts = self.detector.detect(side[0])
                     self._last_z = self.side.height_cm(spts)
@@ -299,8 +329,28 @@ class MetricsEngine:
                 self._draw_top(frame)
             elif channel == self.roles.get("side"):
                 self._draw_side(frame)
+            elif channel in self._wrist_arm:
+                self._draw_wrist(frame, channel)
         except Exception as e:
             logger.debug(f"annotate: {e}")
+
+    def _draw_wrist(self, frame, channel):
+        """Overlay de la camara de muñeca: marca el aro sujeto y el % de area (para calibrar
+        wrist_grasp_area_frac) y si esta SUJETO."""
+        arm = self._wrist_arm.get(channel, "?")
+        holding, frac, blob = self._wrist_annot.get(channel, (False, 0.0, None))
+        h = frame.shape[0]
+        # linea del umbral de altura (el aro sujeto debe estar por debajo)
+        y_line = int(self.wrist.min_y_frac * h)
+        cv2.line(frame, (0, y_line), (frame.shape[1], y_line), (255, 200, 0), 1)
+        if blob is not None:
+            cx, cy, a = blob
+            col = (0, 220, 0) if holding else (255, 0, 255)
+            cv2.circle(frame, (int(cx), int(cy)), 16, col, 3)
+        state = "SUJETO" if holding else "vacio"
+        self._draw_status_panel(frame, [
+            f"muñeca {arm.upper()}: {state}   area={frac * 100:.1f}%  (umbral {self.wrist.area_frac * 100:.0f}%)",
+        ], color=(0, 220, 0) if holding else (0, 255, 255))
 
     @staticmethod
     def _ip(p):
@@ -383,12 +433,18 @@ class MetricsEngine:
         else:
             calib = "SIN CALIBRAR (busca ArUco)" if self.aruco.enabled else "SIN CALIBRAR (escala aprox)"
         lc, rc = self.fsm.side_counts() if hasattr(self.fsm, "side_counts") else (0, 0)
+        if self.grasp_source == "wrist":
+            def htxt(arm):
+                return f"{arm[0].upper()}={'SUJETO' if self._holding.get(arm) else 'vacio'}"
+            grasp_line = f"agarre por MUÑECA:  {htxt('left')}  {htxt('right')}"
+        else:
+            grasp_line = f"grip {gtxt('left')} {gtxt('right')}  (cerrado {rule})"
         lines = [
             f"[{calib}]  aros IZQ={lc} DER={rc}   COLOC={self.fsm.transfers} "
             f"(validas={self.fsm.valid_transfers} sin_handoff={self.fsm.no_handoff})",
             f"handoffs={self.fsm.handoffs}  agarres={self.fsm.grasps}   "
             f"sesion={'SI' if self.active else 'no(debug)'}",
-            f"grip {gtxt('left')} {gtxt('right')}  (cerrado {rule})",
+            grasp_line,
         ]
         # Franja oscura de fondo + texto de UNA sola pasada (antialias). Antes se
         # dibujaba dos veces (contorno negro + relleno amarillo); la compresion de
