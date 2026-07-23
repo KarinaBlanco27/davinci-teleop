@@ -104,7 +104,8 @@ class MetricsEngine:
     def _stop(self) -> dict:
         self.active = False
         metrics = self._compute_final()
-        score = compute_score(metrics, self.target_sec, self.cfg.get("weights", {}))
+        score = compute_score(metrics, self.target_sec, self.cfg.get("weights", {}),
+                              self.cfg.get("n_rings", 6))
         logger.info(f"Sesion {self.session_id} finalizada: score={score['total']} {metrics}")
         return {
             "type": "metrics_final",

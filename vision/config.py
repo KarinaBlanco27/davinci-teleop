@@ -83,8 +83,9 @@ DEFAULTS = {
     # HANDOFF bimanual = AMBOS brazos agarraron el aro desde la ultima colocacion. No usa
     # la linea media (el aro queda ocluido por los brazos en el centro), solo los agarres.
 
-    # Pesos del score para peg transfer (deben sumar 1.0)
-    "weights": {"time": 0.20, "economy": 0.20, "smoothness": 0.20, "bimanual": 0.15, "errors": 0.25},
+    # Pesos del score para peg transfer (deben sumar 1.0). 'completion' = transferencias
+    # validas / n_rings (el resultado de la tarea). Los errores NO entran al score.
+    "weights": {"completion": 0.30, "time": 0.15, "economy": 0.15, "smoothness": 0.25, "bimanual": 0.15},
 }
 
 

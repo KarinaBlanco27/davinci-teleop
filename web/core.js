@@ -299,7 +299,6 @@ App.METRICS = [
   { key: "pathLengthTotal", label: "Path length", unit: "m", good: "low" },
   { key: "smoothness", label: "Smoothness (anti-tremor)", unit: "/100", good: "high" },
   { key: "bimanualSync", label: "Bimanual coordination", unit: "%", good: "high" },
-  { key: "errors", label: "Errors / collisions", unit: "", good: "low" },
 ];
 
 App.scoreLevel = (total) => {
