@@ -463,10 +463,11 @@ def main():
              "por POSICION del gripper funciona sin esto.",
     )
     parser.add_argument(
-        "--telemetry_hz", type=int, default=30,
-        help="Frecuencia de muestreo de la telemetria (Hz). 30 por defecto para captar "
-             "el temblor en las metricas de suavidad. Bajalo (p.ej. 15) si notas que la "
-             "teleoperacion se resiente por contencion del bus serial.",
+        "--telemetry_hz", type=int, default=10,
+        help="Frecuencia de muestreo de la telemetria (Hz). 10 por defecto: es la que el "
+             "bus serial sostiene sin fallos (a 30 Hz fallaban lecturas -> se perdian "
+             "agarres/handoffs). Nota: a mayor Hz el jerk amplifica el ruido del encoder, "
+             "asi que subirlo NO mejora la medicion de temblor en este hardware.",
     )
     parser.add_argument("--watchdog_timeout_ms", type=int, default=500)
     # TURN opcional (para NAT estricto entre paises)
