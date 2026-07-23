@@ -82,9 +82,10 @@ DEFAULTS = {
     "grasp_source": "wrist",
     # Un aro esta SUJETO si su blob ocupa >= esta fraccion del area de la camara de muñeca
     # y esta en la zona baja (la punta de la pinza). Calibra con el % que muestra el overlay
-    # de muñeca: mira el valor con la pinza vacia vs. sujetando un aro, y pon el umbral entre.
-    "wrist_grasp_area_frac": 0.05,
-    "wrist_grasp_min_y_frac": 0.30,   # el aro sujeto esta por debajo de este % de altura
+    # de muñeca. Medido en hardware: sujetando 20-31%, abierto cerca de aros ~15%, vacio 0%
+    # -> 0.17 separa "aproximando" de "sujetando". Sube si un aro cercano marca SUJETO en falso.
+    "wrist_grasp_area_frac": 0.17,
+    "wrist_grasp_min_y_frac": 0.20,   # el aro sujeto esta por debajo de este % de altura
 
     # --- FASE 1: fusion cinematica (handoff bimanual por POSICION del gripper) ---
     # Por defecto el AGARRE se detecta por POSICION (abierto ~99 vs cerrado <35): es
