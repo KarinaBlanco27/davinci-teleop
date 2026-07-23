@@ -208,24 +208,32 @@ def build_arm_pc(robot, source, name, args, log, io_lock, latest) -> RTCPeerConn
             with io_lock:
                 robot.send_action(action)
 
-        # Telemetria a 10 Hz + metricas parciales (~1 Hz)
+        # Telemetria: se INGIERE a args.telemetry_hz (30 Hz por defecto) para que las
+        # metricas cinematicas capten el TEMBLOR (fisiologico ~8-12 Hz; a 10 Hz se perdia
+        # por Nyquist). Al navegador se envia ~10 Hz (menos trafico) y las metricas
+        # parciales ~1 Hz. La escritura de comandos (teleop) va aparte a 50 Hz.
         async def telemetry_loop():
+            hz = max(1, args.telemetry_hz)
+            period = 1.0 / hz
+            send_every = max(1, round(hz / 10.0))   # ~10 Hz al navegador
+            snap_every = max(1, round(hz / 1.0))    # ~1 Hz metricas parciales
             tick = 0
             while alive():
                 try:
                     pos = await loop.run_in_executor(None, read_positions)
                     if ENGINE is not None:
-                        ENGINE.ingest_telemetry(name, pos)
+                        ENGINE.ingest_telemetry(name, pos)   # a hz completo -> temblor
+                    tick += 1
                     if channel.readyState == "open":
-                        channel.send(json.dumps({"type": "telemetry", "data": pos}))
-                        tick += 1
-                        if ENGINE is not None and tick % 10 == 0:
+                        if tick % send_every == 0:
+                            channel.send(json.dumps({"type": "telemetry", "data": pos}))
+                        if ENGINE is not None and tick % snap_every == 0:
                             snap = ENGINE.live_snapshot()
                             if snap:
                                 channel.send(json.dumps({"type": "metrics_live", "data": snap}))
                 except Exception as e:
                     log.error(f"Error de telemetria: {e}")
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(period)
             log.info("Bucle de telemetria terminado (canal cerrado).")
 
         # Escritura de comandos a ~50 Hz: aplica SIEMPRE la ultima accion recibida.
@@ -453,6 +461,12 @@ def main():
              "agarre. Apagado por defecto: en los STS3215 con aros ligeros la carga no "
              "distingue agarre y el read extra contiende el bus serial. La deteccion "
              "por POSICION del gripper funciona sin esto.",
+    )
+    parser.add_argument(
+        "--telemetry_hz", type=int, default=30,
+        help="Frecuencia de muestreo de la telemetria (Hz). 30 por defecto para captar "
+             "el temblor en las metricas de suavidad. Bajalo (p.ej. 15) si notas que la "
+             "teleoperacion se resiente por contencion del bus serial.",
     )
     parser.add_argument("--watchdog_timeout_ms", type=int, default=500)
     # TURN opcional (para NAT estricto entre paises)

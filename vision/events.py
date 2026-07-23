@@ -179,7 +179,9 @@ class PegTransferKinematic:
                         self.valid_transfers += 1
                         self._log(t, f"placed_peg{i}_bimanual")
                     else:
+                        # Colocar sin handoff = error de tecnica (no cambio el aro de pinza)
                         self.no_handoff += 1
+                        self.errors += 1
                         self._log(t, f"placed_peg{i}_sin_handoff")
                     # nueva transferencia: reinicia el rastreo de manos y el handoff
                     self._handoff_pending = False

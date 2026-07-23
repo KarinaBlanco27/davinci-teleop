@@ -244,6 +244,7 @@ class MetricsEngine:
             return None
         elapsed = time.time() - self._t0 if self._t0 else 0.0
         total_path = sum(r.path_length_so_far() for r in self.recorders.values())
+        n_rings = self.cfg.get("n_rings", 6)
         return {
             "id": self.session_id,
             "completionTimeSec": round(elapsed),
@@ -252,6 +253,9 @@ class MetricsEngine:
             "transfers": self.fsm.transfers,
             "validTransfers": self.fsm.valid_transfers,
             "handoffs": self.fsm.handoffs,
+            # Auto-fin: cuando se completan las n_rings transferencias validas, el
+            # navegador cierra la sesion (dispara el flujo normal de finish -> metricas).
+            "done": self.fsm.valid_transfers >= n_rings,
         }
 
     # ------------------------------------------------- overlay de depuracion

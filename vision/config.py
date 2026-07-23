@@ -83,9 +83,10 @@ DEFAULTS = {
     # HANDOFF bimanual = AMBOS brazos agarraron el aro desde la ultima colocacion. No usa
     # la linea media (el aro queda ocluido por los brazos en el centro), solo los agarres.
 
-    # Pesos del score para peg transfer (deben sumar 1.0). 'completion' = transferencias
-    # validas / n_rings (el resultado de la tarea). Los errores NO entran al score.
-    "weights": {"completion": 0.30, "time": 0.15, "economy": 0.15, "smoothness": 0.25, "bimanual": 0.15},
+    # Pesos de la CALIDAD del movimiento (deben sumar 1.0). El score final es
+    # calidad*finalizacion - castigo_errores (ver metrics.py): la finalizacion multiplica
+    # (0 aros -> ~0) y cada error resta, asi que aqui solo van las 4 metricas de calidad.
+    "weights": {"time": 0.20, "economy": 0.25, "smoothness": 0.35, "bimanual": 0.20},
 }
 
 

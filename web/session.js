@@ -81,6 +81,12 @@
       }
       const tr = $("live-transfers");
       if (tr && d.transfers !== undefined) tr.textContent = d.transfers;
+      // Auto-fin: el esclavo avisa que se completaron las 6 transferencias validas.
+      // Dispara el mismo flujo que el boton Finish (broadcast stop -> metricas finales).
+      if (d.done) {
+        App.toast("6/6 transferencias completadas — cerrando sesion.", "ok");
+        api.finish("completed");
+      }
     });
 
     // Metricas finales: fusionarlas en la sesion ya guardada (llegan tras finish)

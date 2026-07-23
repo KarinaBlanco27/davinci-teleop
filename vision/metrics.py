@@ -1,23 +1,30 @@
 """Fusion de metricas y calculo del score global para Peg Transfer.
 
-Pesos por defecto (ajustables en vision_config.json > weights):
-  finalizacion 30% · tiempo 15% · economia 15% · suavidad 25% · bimanual 15%
-La longitud de trayectoria se reporta como metrica informativa (ya esta
-capturada indirectamente por la economia de movimiento). Los errores se
-reportan aparte (no entran al score).
+Modelo de score:
+    total = CALIDAD (ponderada) * FINALIZACION (fraccion) - CASTIGO_ERRORES
+
+  - CALIDAD = promedio ponderado de tiempo, economia, suavidad y bimanual (0-100).
+  - FINALIZACION = transferencias validas / n_rings (0-1). Multiplica: completar 0
+    aros -> score ~0 aunque el movimiento sea suave (la finalizacion es el resultado).
+  - CASTIGO = ERROR_PENALTY por cada error (p.ej. colocar sin handoff).
+
+Pesos por defecto de CALIDAD (ajustables en vision_config.json > weights):
+  tiempo 20% · economia 25% · suavidad 35% · bimanual 20%
+La longitud de trayectoria se reporta como metrica informativa.
 """
 
 import numpy as np
 
-# Pesos por defecto. Se usan como respaldo por-clave: si vision_config.json trae unos
-# pesos viejos (p.ej. sin 'completion'), esa clave cae aqui en vez de valer 0.
+# Pesos por defecto de la CALIDAD (respaldo por-clave si el config trae pesos viejos).
 DEFAULT_WEIGHTS = {
-    "completion": 0.30,
-    "time": 0.15,
-    "economy": 0.15,
-    "smoothness": 0.25,
-    "bimanual": 0.15,
+    "time": 0.20,
+    "economy": 0.25,
+    "smoothness": 0.35,
+    "bimanual": 0.20,
 }
+
+# Puntos que resta cada error (colocacion sin handoff, etc.).
+ERROR_PENALTY = 8.0
 
 
 def time_score(actual_sec: float, target_sec: float) -> float:
@@ -32,14 +39,6 @@ def time_score(actual_sec: float, target_sec: float) -> float:
     return float(100.0 * (slow - actual_sec) / (slow - fast))
 
 
-def completion_score(valid_transfers, n_rings: int) -> float | None:
-    """% de la tarea completada = transferencias validas / total de aros. La finalizacion
-    es el resultado de la tarea: sin ella, mover suave no deberia dar un score alto."""
-    if not n_rings or n_rings <= 0:
-        return None
-    return float(np.clip(100.0 * (valid_transfers or 0) / n_rings, 0, 100))
-
-
 def level_for(total) -> str:
     # Debe coincidir con App.scoreLevel del frontend (80/60)
     if total is None:
@@ -52,18 +51,17 @@ def level_for(total) -> str:
 
 
 def compute_score(metrics: dict, target_sec: float, weights: dict, n_rings: int = 6) -> dict:
-    """Combina las metricas en un score 0-100. Las metricas None se excluyen y sus pesos
-    se renormalizan. El peso de cada componente sale de `weights`, con respaldo por-clave
-    en DEFAULT_WEIGHTS (tolera configs con pesos viejos que no incluyen todas las claves)."""
-    parts = {
-        "completion": completion_score(metrics.get("validTransfers"), n_rings),
+    """total = calidad_ponderada * fraccion_completada - castigo_errores, en 0-100.
+    Las metricas de calidad None se excluyen y sus pesos se renormalizan. El peso de cada
+    componente sale de `weights`, con respaldo por-clave en DEFAULT_WEIGHTS."""
+    quality_parts = {
         "time": time_score(metrics.get("completionTimeSec") or 0, target_sec)
         if metrics.get("completionTimeSec") else None,
         "economy": metrics.get("economyOfMotion"),
         "smoothness": metrics.get("smoothness"),
         "bimanual": metrics.get("bimanualSync"),
     }
-    avail = {k: v for k, v in parts.items() if v is not None}
+    avail = {k: v for k, v in quality_parts.items() if v is not None}
     if not avail:
         return {"total": None, "level": level_for(None)}
 
@@ -74,6 +72,17 @@ def compute_score(metrics: dict, target_sec: float, weights: dict, n_rings: int 
     wsum = sum(wt(k) for k in avail)
     if wsum <= 0:
         return {"total": None, "level": level_for(None)}
-    total = int(round(sum(v * wt(k) for k, v in avail.items()) / wsum))
-    total = int(np.clip(total, 0, 100))
-    return {"total": total, "level": level_for(total)}
+    quality = sum(v * wt(k) for k, v in avail.items()) / wsum          # 0-100
+
+    completion = 1.0
+    if n_rings and n_rings > 0:
+        completion = min(1.0, (metrics.get("validTransfers") or 0) / n_rings)
+
+    penalty = ERROR_PENALTY * (metrics.get("errors") or 0)
+    total = int(np.clip(round(quality * completion - penalty), 0, 100))
+    return {
+        "total": total,
+        "level": level_for(total),
+        "quality": int(round(quality)),          # calidad del movimiento (sin finalizacion)
+        "completion": int(round(100 * completion)),  # % de la tarea completada
+    }

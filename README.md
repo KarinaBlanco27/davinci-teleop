@@ -201,8 +201,11 @@ incompleta). Al finalizar, el esclavo calcula y envia:
 | Coordinacion bimanual (%) | telemetria (balance + correlacion de velocidad) |
 | Errores | vision + fusion |
 
-Score global = ponderado (tiempo 20 · economia 20 · suavidad 20 · bimanual 15 ·
-errores 25; ajustable en `vision_config.json > weights`).
+Score global = **CALIDAD × FINALIZACION − CASTIGO_ERRORES**. La calidad es el promedio
+ponderado de tiempo/economia/suavidad/bimanual (pesos en `vision_config.json > weights`,
+por defecto 20/25/35/20); la finalizacion (transferencias validas / n_aros) **multiplica**
+—completar 0 aros da ~0 aunque el movimiento sea suave—; y cada error (colocar sin handoff)
+resta puntos. La **sesion se cierra sola** al completar las 6 transferencias validas.
 
 **Overlay de depuracion visual:** dibuja sobre el video de las camaras cenital/lateral
 lo que el detector esta viendo (contorno del tablero, linea media, postes con su radio,
