@@ -63,11 +63,13 @@ DEFAULTS = {
                                    # empiezan ocupados, sin contarlos. No transferir en estos seg.
     "lift_z_cm": 2.0,              # altura minima (cm) para "levantado" (solo camara lateral)
 
-    # Umbral de "pinza cerrada". Mira el valor del gripper en el overlay de debug con la
-    # pinza abierta y cerrada, y pon el umbral entre ambos.
+    # Umbral de "pinza cerrada". Ponlo JUSTO por encima del valor de cerrado, NO a la mitad:
+    # durante la tarea la pinza a veces abre solo un poco al soltar, y si el umbral esta muy
+    # alto ese "abierto parcial" no cruza el umbral -> no se detecta el flanco de agarre.
+    # Con cerrado ~1-8 y abierto ~99, 15 funciona bien (cerrado <15, cualquier apertura >15).
     #  - Si CERRADA da un valor BAJO (default): usa gripper_closed_below.
     #  - Si CERRADA da un valor ALTO: pon gripper_closed_above y deja below en null.
-    "gripper_closed_below": 35.0,
+    "gripper_closed_below": 15.0,
     "gripper_closed_above": None,
 
     # --- FASE 1: fusion cinematica (handoff bimanual por POSICION del gripper) ---
