@@ -29,6 +29,7 @@ from .kinematics import (
     ldlj,
     path_length,
     smoothness_score,
+    submovement_density,
 )
 from .metrics import compute_score
 
@@ -228,13 +229,16 @@ class MetricsEngine:
         # Diagnostico de CALIBRACION (Paso 3): valores CRUDOS por brazo. Copia estas
         # lineas de la consola del follower al terminar cada sesion de prueba.
         for arm, (T, P) in arms.items():
-            raw = ldlj(T, P)
+            dens = submovement_density(T, P)
             hz = (len(T) - 1) / (T[-1] - T[0]) if len(T) > 1 and T[-1] > T[0] else 0.0
-            logger.info(
-                f"[CALIB {arm}] LDLJ={raw:.2f} muestras={len(T)} hz={hz:.1f} "
-                f"suavidad={smoothness_score(T, P):.0f} economia={economy_of_motion(T, P)}"
-                if raw is not None else f"[CALIB {arm}] datos insuficientes ({len(T)} muestras)"
-            )
+            if dens is not None:
+                logger.info(
+                    f"[CALIB {arm}] submov/s={dens:.2f} suavidad={smoothness_score(T, P):.0f} "
+                    f"economia={economy_of_motion(T, P):.0f} muestras={len(T)} hz={hz:.1f} "
+                    f"LDLJ={ldlj(T, P):.1f}(informativo)"
+                )
+            else:
+                logger.info(f"[CALIB {arm}] datos insuficientes ({len(T)} muestras)")
 
         return {
             "completionTimeSec": round(elapsed),

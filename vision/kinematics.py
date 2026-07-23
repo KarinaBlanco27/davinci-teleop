@@ -103,11 +103,29 @@ def economy_of_motion(T: np.ndarray, P: np.ndarray) -> float | None:
     return float(np.clip(100.0 * direct / real, 0, 100))
 
 
+# Ventana de suavizado (muestras) del filtro pasa-bajos antes de derivar. El encoder del
+# STS3215 cuantiza a ~0.088 grados y ese ruido, al derivar 3 veces para el jerk, se dispara.
+# Un promedio movil corto lo atenua sin borrar las correcciones reales del movimiento.
+SMOOTH_WINDOW = 5
+
+
+def _lowpass(P: np.ndarray, w: int) -> np.ndarray:
+    """Promedio movil por eje (atenua el ruido de cuantizacion antes de derivar)."""
+    if w <= 1 or len(P) < w:
+        return P
+    kernel = np.ones(w) / w
+    out = np.empty_like(P, dtype=float)
+    for k in range(P.shape[1]):
+        out[:, k] = np.convolve(P[:, k], kernel, mode="same")
+    return out
+
+
 def ldlj(T: np.ndarray, P: np.ndarray) -> float | None:
-    """LDLJ crudo (log dimensionless jerk). Mas alto = menos temblor. None si faltan datos.
-    Es el valor SIN mapear; se usa para calibrar el rango del score de suavidad."""
+    """LDLJ (log dimensionless jerk) sobre la trayectoria FILTRADA. Mas alto = mas suave.
+    None si faltan datos. Es el valor SIN mapear a 0-100; se usa para calibrar el rango."""
     if len(T) < 10:
         return None
+    P = _lowpass(np.asarray(P, dtype=float), SMOOTH_WINDOW)
     v = np.gradient(P, T, axis=0)
     a = np.gradient(v, T, axis=0)
     j = np.gradient(a, T, axis=0)
@@ -119,16 +137,39 @@ def ldlj(T: np.ndarray, P: np.ndarray) -> float | None:
     return float(-math.log(max(dur**3 / vpeak**2 * integ, 1e-12)))
 
 
-# Rango empirico del mapeo LDLJ -> 0-100 (a calibrar con corridas reales, Paso 3).
-LDLJ_SHAKY, LDLJ_SMOOTH = -12.0, -4.0
+def submovement_density(T: np.ndarray, P: np.ndarray) -> float | None:
+    """Submovimientos (picos del perfil de velocidad) por segundo de movimiento activo.
+    Cada pico extra es un titubeo/correccion; menos = mas suave. Usa la VELOCIDAD (1a
+    derivada), que el ruido de cuantizacion del encoder amplifica ~100x menos que el jerk
+    -> es medible en este hardware, a diferencia del LDLJ."""
+    if len(T) < 10:
+        return None
+    v = np.gradient(np.asarray(P, dtype=float), T, axis=0)
+    sp = np.linalg.norm(v, axis=1)
+    sp = np.convolve(sp, np.ones(SMOOTH_WINDOW) / SMOOTH_WINDOW, mode="same")  # quita ruido
+    if sp.max() < 1e-4:
+        return None
+    moving = sp > V_MOVE
+    dur = float(T[-1] - T[0])
+    active = float(np.count_nonzero(moving)) / len(sp) * dur    # tiempo en movimiento (aprox)
+    if active < 0.5:
+        return None
+    thr = 0.10 * float(sp.max())
+    peaks = int(np.count_nonzero((sp[1:-1] > sp[:-2]) & (sp[1:-1] >= sp[2:]) & (sp[1:-1] > thr)))
+    return peaks / active
+
+
+# Rango del mapeo densidad-de-submovimientos -> 0-100 (picos/s; a calibrar, Paso 3).
+SUBMOV_SMOOTH, SUBMOV_SHAKY = 1.0, 3.5
 
 
 def smoothness_score(T: np.ndarray, P: np.ndarray) -> float | None:
-    """Suavidad 0-100 basada en LDLJ. Mas alto = menos temblor."""
-    val = ldlj(T, P)
-    if val is None:
+    """Suavidad 0-100. Menos submovimientos por segundo = mas suave. (El LDLJ por jerk no
+    sirve en este hardware: el ruido de cuantizacion lo domina; ver ldlj/submovement_density.)"""
+    d = submovement_density(T, P)
+    if d is None:
         return None
-    return float(np.clip(100.0 * (val - LDLJ_SHAKY) / (LDLJ_SMOOTH - LDLJ_SHAKY), 0, 100))
+    return float(np.clip(100.0 * (SUBMOV_SHAKY - d) / (SUBMOV_SHAKY - SUBMOV_SMOOTH), 0, 100))
 
 
 def bimanual_score(TL, PL, TR, PR) -> float | None:
