@@ -187,21 +187,31 @@ def build_arm_pc(robot, source, name, args, log, io_lock, latest) -> RTCPeerConn
         loop = asyncio.get_running_loop()
         alive = lambda: channel.readyState not in ("closed", "closing")
 
+        # Sensores del motor del gripper (--gripper_sensors). Se leen a la MITAD de la
+        # frecuencia de telemetria y se cachean: cada lectura extra carga el bus serial,
+        # que ya de por si pierde paquetes. Para detectar un agarre (que dura segundos)
+        # sobra con ~5 Hz.
+        sensors = {"n": 0, "vals": {}}
+        SENSOR_REGS = (("current", "Present_Current"), ("status", "Status"),
+                       ("load", "Present_Load"))
+
         def read_positions():
             with io_lock:
                 obs = robot.get_observation()
                 pos = {k: v for k, v in obs.items() if k.endswith(".pos")}
-                # FASE 1 (opcional, --gripper_load): carga del motor del gripper.
-                # En los STS3215 con aros ligeros la carga NO distingue agarre (solo
-                # sube al MOVERSE, no al sostener), asi que por defecto NO se lee: la
-                # FSM detecta agarre/handoff por POSICION del gripper (limpio: abierto
-                # ~99 vs cerrado <35). El read extra tambien contendia el bus serial.
-                if args.gripper_load:
-                    try:
-                        raw = robot.bus.read("Present_Load", "gripper", normalize=False)
-                        pos["gripper.load"] = float(int(raw) & 0x3FF)
-                    except Exception:
-                        pass
+                if args.gripper_sensors:
+                    sensors["n"] += 1
+                    if sensors["n"] % 2 == 1:
+                        vals = {}
+                        for name, reg in SENSOR_REGS:
+                            try:
+                                raw = int(robot.bus.read(reg, "gripper", normalize=False))
+                                # 'load' trae la magnitud en los bits 0-9 (el bit 10 es el signo)
+                                vals[f"gripper.{name}"] = float(raw & 0x3FF if name == "load" else raw)
+                            except Exception:
+                                pass
+                        sensors["vals"] = vals
+                    pos.update(sensors["vals"])
             return pos
 
         def write_action(action):
@@ -458,11 +468,12 @@ def main():
              "puede activar/desactivar desde la consola web).",
     )
     parser.add_argument(
-        "--gripper_load", action="store_true",
-        help="Lee la carga del motor del gripper (Present_Load) y la usa para el "
-             "agarre. Apagado por defecto: en los STS3215 con aros ligeros la carga no "
-             "distingue agarre y el read extra contiende el bus serial. La deteccion "
-             "por POSICION del gripper funciona sin esto.",
+        "--gripper_sensors", action="store_true",
+        help="Lee los sensores del motor del gripper (Present_Current, Status, "
+             "Present_Load) a ~5 Hz y los publica en la telemetria. Necesario para "
+             "grasp_source='motor' (detectar el agarre por el esfuerzo del motor, lo mismo "
+             "que enciende el LED rojo). Los valores crudos se ven en el overlay para "
+             "calibrar los umbrales. Apagado por defecto: cada lectura carga el bus serial.",
     )
     parser.add_argument(
         "--telemetry_hz", type=int, default=10,

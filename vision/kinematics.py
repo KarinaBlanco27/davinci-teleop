@@ -42,6 +42,7 @@ class TrajectoryRecorder:
     def __init__(self):
         self._lock = threading.Lock()
         self.t, self.xyz, self.grip, self.load = [], [], [], []
+        self._sensors = {}      # ultimo valor de los sensores del gripper (current/status)
 
     def add(self, t: float, pos: dict):
         p = fk_effector(pos)
@@ -52,6 +53,11 @@ class TrajectoryRecorder:
             self.xyz.append(p)
             self.grip.append(g)
             self.load.append(ld)
+            # Sensores del motor del gripper (solo el ultimo valor; --gripper_sensors)
+            for k in ("current", "status"):
+                v = pos.get(f"gripper.{k}")
+                if v is not None:
+                    self._sensors[k] = v
 
     def arrays(self):
         with self._lock:
@@ -66,6 +72,11 @@ class TrajectoryRecorder:
     def last_load(self):
         with self._lock:
             return self.load[-1] if self.load else None
+
+    def last_sensor(self, name: str):
+        """Ultimo valor de un sensor del gripper ('current' o 'status'), o None."""
+        with self._lock:
+            return self._sensors.get(name)
 
     def path_length_so_far(self) -> float:
         _, P, _ = self.arrays()

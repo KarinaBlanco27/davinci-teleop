@@ -76,10 +76,23 @@ DEFAULTS = {
     "gripper_closed_above": None,
 
     # --- Fuente del AGARRE para el handoff ---
-    # "wrist": usa las camaras de muñeca (un aro sujeto llena la vista) -> robusto porque
-    #   NO depende del bus serial (que dropea lecturas del gripper). RECOMENDADO.
-    # "gripper": usa la posicion del gripper por telemetria (fragil si el serial falla).
-    "grasp_source": "wrist",
+    # "gripper": posicion del gripper (abierto ~99 vs cerrado <15). Simple y probado.
+    # "wrist":   camaras de muñeca (un aro sujeto llena la vista). No depende del bus
+    #            serial, pero se cae si una camara de brazo falla.
+    # "motor":   posicion Y esfuerzo del motor del gripper (corriente/alarma) — al cerrar
+    #            sobre un aro el motor no alcanza su objetivo y se fuerza (es lo que
+    #            enciende el LED rojo). Requiere arrancar con --gripper_sensors.
+    "grasp_source": "gripper",
+
+    # Umbrales de grasp_source="motor". Se calibran mirando 'cur=' y 'st=' en el overlay
+    # con la pinza: (a) abierta, (b) cerrada al vacio, (c) cerrada sujetando un aro.
+    #  - grasp_min_current: corriente minima para considerar que sujeta algo. null = no usar.
+    #  - grasp_status_mask: bits de alarma del registro Status que indican sobrecarga.
+    #    null = no usar. Si no sabes que bits son, deja null y usa la corriente; o pon 255
+    #    (cualquier alarma) si con la pinza al vacio 'st=0' y sujetando 'st' es distinto de 0.
+    # Si ambos quedan en null, "motor" se comporta como "gripper" (solo posicion).
+    "grasp_min_current": None,
+    "grasp_status_mask": None,
     # Un aro esta SUJETO si su blob ocupa >= esta fraccion del area de la camara de muñeca
     # y esta en la zona baja (la punta de la pinza). Calibra con el % que muestra el overlay
     # de muñeca. Medido en hardware: sujetando 20-31%, abierto cerca de aros ~15%, vacio 0%

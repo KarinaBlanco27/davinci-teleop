@@ -192,10 +192,32 @@ class MetricsEngine:
         """Carga (0-1000) del motor del gripper por brazo (para calibrar grasp_min_load)."""
         return {arm: rec.last_load() for arm, rec in self.recorders.items()}
 
+    def _motor_effort(self, rec) -> bool | None:
+        """True/False si el motor del gripper esta FORZADO (sujetando algo), o None si no
+        hay umbrales configurados / no llegan los sensores. Al cerrar sobre un aro el motor
+        no alcanza su posicion objetivo: sube la corriente y salta la alarma (LED rojo)."""
+        if rec is None:
+            return None
+        thr = self.cfg.get("grasp_min_current")
+        mask = self.cfg.get("grasp_status_mask")
+        hits = []
+        if thr is not None:
+            cur = rec.last_sensor("current")
+            if cur is not None:
+                hits.append(cur >= thr)
+        if mask is not None:
+            stat = rec.last_sensor("status")
+            if stat is not None:
+                hits.append(bool(int(stat) & int(mask)))
+        return any(hits) if hits else None
+
     def _arms_state(self) -> dict:
         """Estado que consume la FSM: {brazo: {"closed": bool, "load": float|None}}.
-        'closed' = agarre. Con grasp_source="wrist" viene de la camara de muñeca (aro sujeto,
-        robusto al serial); con "gripper", de la posicion del gripper por telemetria."""
+        'closed' es la señal de AGARRE, segun cfg.grasp_source:
+          - "wrist"  : la camara de muñeca ve un aro sujeto (no depende del bus serial).
+          - "motor"  : pinza cerrada Y motor forzado (corriente/alarma). Si no hay umbrales
+                       configurados o no llegan los sensores, cae a solo-posicion.
+          - "gripper": solo la posicion del gripper (por defecto)."""
         arms = set(self.recorders) | set(self._wrist_arm.values())
         out = {}
         for arm in arms:
@@ -204,6 +226,10 @@ class MetricsEngine:
                 closed = self._holding.get(arm, False)
             else:
                 closed = self._is_closed(rec.last_gripper()) if rec else False
+                if self.grasp_source == "motor" and closed:
+                    effort = self._motor_effort(rec)
+                    if effort is not None:
+                        closed = effort
             out[arm] = {"closed": closed, "load": rec.last_load() if rec else None}
         return out
 
@@ -480,6 +506,21 @@ class MetricsEngine:
             def htxt(arm):
                 return f"{arm[0].upper()}={'SUJETO' if self._holding.get(arm) else 'vacio'}"
             grasp_line = f"agarre por MUNECA:  {htxt('left')}  {htxt('right')}"
+        elif self.grasp_source == "motor":
+            # Valores CRUDOS de los sensores para calibrar grasp_min_current/status_mask
+            def mtxt(arm):
+                rec = self.recorders.get(arm)
+                if rec is None:
+                    return f"{arm[0].upper()}=--"
+                v, cur, st = rec.last_gripper(), rec.last_sensor("current"), rec.last_sensor("status")
+                grasped = self._arms_state().get(arm, {}).get("closed")
+                return (f"{arm[0].upper()}={'--' if v is None else f'{v:.0f}'}"
+                        f"({'C' if self._is_closed(v) else 'O'}) "
+                        f"cur={'--' if cur is None else f'{cur:.0f}'} "
+                        f"st={'--' if st is None else f'{int(st)}'}{'*' if grasped else ''}")
+            thr, mask = self.cfg.get("grasp_min_current"), self.cfg.get("grasp_status_mask")
+            sin_cal = " SIN CALIBRAR(solo pos)" if thr is None and mask is None else ""
+            grasp_line = f"agarre por MOTOR: {mtxt('left')} {mtxt('right')}{sin_cal}"
         else:
             grasp_line = f"grip {gtxt('left')} {gtxt('right')}  (cerrado {rule})"
         lines = [

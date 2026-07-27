@@ -246,6 +246,27 @@ El replay reconstruye los ciclos exactamente como ocurrieron, asi que reproduce 
 resultado que la sesion en vivo (lo verifica el manifest: imprime `identico` o `DIFIERE`).
 Ojo con el espacio en disco: ~2 MB/s de sesion (ajustable con `--record_quality`).
 
+**Fuente del agarre (`vision_config.json > grasp_source`):** el handoff se detecta a partir
+de "esta pinza sujeta el aro". Hay tres fuentes:
+
+| valor | señal | cuando usarla |
+|---|---|---|
+| `gripper` (def) | posicion del gripper (abierto ~99 vs cerrado <15) | simple y probado; no necesita nada extra |
+| `wrist` | camara de muñeca (un aro sujeto llena la vista) | no depende del bus serial, pero se cae si una camara de brazo falla |
+| `motor` | posicion **Y** esfuerzo del motor (corriente / alarma de sobrecarga) | lo mas fiel a "sujeta algo"; requiere `--gripper_sensors` |
+
+**Agarre por ESFUERZO DEL MOTOR (`grasp_source: "motor"`):** al cerrar sobre un aro, el
+motor del gripper no alcanza su posicion objetivo, la corriente sube y salta la proteccion
+de sobrecarga — es lo mismo que enciende el **LED rojo** del servo. Arranca el follower con
+`--gripper_sensors` y mira en el overlay los valores crudos `cur=` (corriente) y `st=`
+(registro Status) con la pinza (a) abierta, (b) cerrada al vacio y (c) cerrada sujetando un
+aro. Con esos numeros llena en el config:
+- `grasp_min_current`: entre el valor de (b) y el de (c).
+- `grasp_status_mask`: si al sujetar `st` deja de ser 0, pon `255` (cualquier alarma).
+
+Mientras ambos esten en `null`, `motor` se comporta como `gripper` (solo posicion), asi que
+no rompe nada: el overlay avisa con `SIN CALIBRAR(solo pos)`.
+
 **Deteccion de agarre/handoff por POSICION (por defecto):** el sistema detecta el
 agarre y el handoff por la **posicion** del gripper (abierto ~99 vs cerrado <35, umbral
 `gripper_closed_below`), que es limpia y suficiente. En los STS3215 con aros ligeros la
