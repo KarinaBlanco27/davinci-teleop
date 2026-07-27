@@ -103,38 +103,36 @@ class PegTransferKinematic:
         return False
 
     # ------------------------------------------------------------- grippers
-    def _update_grippers(self, t: float, arms: dict, settling: bool):
-        """Detecta agarres y handoff bimanual. El HANDOFF se infiere de que AMBOS
-        brazos hayan agarrado el aro desde la ultima colocacion — inmune a la oclusion
-        del aro en el centro durante el intercambio (que rompia la deteccion por
-        'aro en la linea media'). Los agarres son fiables; el handoff se apoya en ellos."""
+    def _update_grippers(self, t: float, arms: dict):
+        """Detecta agarres y handoff bimanual. El HANDOFF se infiere de que AMBOS brazos
+        hayan agarrado el aro desde la ultima colocacion — inmune a la oclusion del aro en
+        el centro durante el intercambio (que rompia la deteccion por 'aro en la linea
+        media'). Los agarres son fiables; el handoff se apoya en ellos.
+
+        Se cuenta como AGARRE estar cerrado habiendo estado ABIERTO antes, sin exigir la
+        muestra exacta del flanco: asi es robusto a las lecturas de gripper que pierde el bus
+        serial. Ese requisito de "estuvo abierto" es tambien lo que evita contar una pinza
+        que simplemente descansa cerrada — por eso los agarres SI se siguen durante la
+        ventana de arranque (antes se descartaban ahi, y quien empezaba a mover enseguida
+        perdia su primer agarre y con el, el handoff de la primera transferencia)."""
         for name, st in arms.items():
             # 'closed' YA es la señal de agarre definitiva: el engine la calcula segun
             # cfg.grasp_source (posicion / camara de muñeca / esfuerzo del motor).
             grasp = bool(st.get("closed"))
+            first = name not in self._grasp      # primera lectura: no es un flanco real
             prev = self._grasp.get(name, False)
-            # En el arranque (settling) NO se cuenta: solo se fija el estado de partida.
-            if not settling:
-                if not grasp:
-                    self._seen_open[name] = True         # el brazo estuvo abierto en el tramo
-                # Marca "este brazo agarro" si esta CERRADO y ANTES estuvo abierto en este
-                # tramo (un agarre real open->closed), sin exigir la muestra exacta del flanco.
-                # ROBUSTO a muestras de gripper perdidas (el bus serial dropea lecturas y con
-                # solo-flanco se perdian agarres -> handoffs). El requisito "estuvo abierto"
-                # evita marcar una pinza que solo DESCANSA cerrada (handoff falso).
-                if grasp and self._seen_open.get(name):
-                    self._grabbed_since_place[name] = True
-                    self._maybe_handoff(t)
-                if grasp and not prev:                   # flanco: solo para el contador/log
+            self._grasp[name] = grasp
+            if not grasp:
+                self._seen_open[name] = True     # el brazo estuvo abierto
+                if prev and not first:
+                    self._log(t, f"release_{name}")
+                continue
+            if self._seen_open.get(name):        # cerrado tras haber estado abierto = agarre
+                self._grabbed_since_place[name] = True
+                self._maybe_handoff(t)
+                if not prev:
                     self.grasps += 1
                     self._log(t, f"grasp_{name}")
-                elif prev and not grasp:
-                    self._log(t, f"release_{name}")
-            self._grasp[name] = grasp
-        if settling:                                     # baseline limpio hasta terminar el arranque
-            self._grabbed_since_place = {}
-            self._seen_open = {}
-            self._handoff_pending = False
 
     def _maybe_handoff(self, t: float):
         """Si dos brazos distintos agarraron el aro desde la ultima colocacion, es un
@@ -156,7 +154,7 @@ class PegTransferKinematic:
         settling = self._init_until is not None and t < self._init_until
 
         if arms:
-            self._update_grippers(t, arms, settling)
+            self._update_grippers(t, arms)
 
         for i, peg in enumerate(self.pegs):
             occ = self._peg_occupied(peg, tracker)
