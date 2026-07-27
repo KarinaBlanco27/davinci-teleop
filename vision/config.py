@@ -57,7 +57,10 @@ DEFAULTS = {
     "n_rings": 6,
 
     # Deteccion de transferencias por OCUPACION DE POSTES (PegTransferKinematic)
-    "place_radius_cm": 2.5,        # radio (cm) para considerar un aro "sobre un poste"
+    # Radio (cm) para considerar un aro "sobre un poste". Cada aro se asigna al poste MAS
+    # CERCANO (uno solo), asi que subirlo no provoca dobles conteos entre postes vecinos:
+    # solo permite contar aros que quedan algo descentrados respecto al poste configurado.
+    "place_radius_cm": 3.0,
     "seat_max_speed_cm_s": 2.0,    # un aro "asentado" en el poste va casi quieto
     "seat_debounce_s": 0.4,        # anti-rebote para OCUPAR un poste (rapido)
     "vacate_debounce_s": 2.0,      # anti-rebote para VACIAR (lento): tolera que el brazo

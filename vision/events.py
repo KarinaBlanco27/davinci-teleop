@@ -87,20 +87,31 @@ class PegTransferKinematic:
         self.events.append({"t": round(t - (self._t0 or t), 2), "label": label})
 
     # ---------------------------------------------------------------- ocupacion
-    def _peg_occupied(self, peg, tracker) -> bool:
-        """True si hay un aro ASENTADO (dentro del radio y casi quieto) sobre el poste.
+    def _occupancy(self, tracker) -> list:
+        """Ocupacion de todos los postes en este tick.
+
+        Cada aro ASENTADO (casi quieto) se asigna a UN SOLO poste: el mas cercano. Antes
+        cada poste miraba por su cuenta si tenia un aro dentro del radio, y como los postes
+        estan a 5 cm con place_radius 2.5 los circulos quedan tangentes: un aro colocado
+        entre dos vecinos marcaba LOS DOS -> dos colocaciones con segundos de diferencia
+        (y, por el limite de n_rings, otras transferencias reales se perdian).
         La condicion 'casi quieto' evita contar un aro que solo pasa por encima."""
+        occ = [False] * len(self.pegs)
+        if not self.pegs:
+            return occ
         for tr in tracker.tracks.values():
-            if np.hypot(tr["xy"][0] - peg[0], tr["xy"][1] - peg[1]) <= self.place_r:
-                dt = tr["t"] - tr["prev_t"]
-                if dt <= 0:
-                    continue   # track recien creado (prev==xy): sin velocidad fiable, NO
-                               # afirmar 'asentado' (evita falsos asientos de aros en movimiento
-                               # a los que el tracker acaba de asignar un id nuevo)
-                v = np.hypot(tr["xy"][0] - tr["prev"][0], tr["xy"][1] - tr["prev"][1]) / dt
-                if v <= self.seat_speed:
-                    return True
-        return False
+            dt = tr["t"] - tr["prev_t"]
+            if dt <= 0:
+                continue       # track recien creado (prev==xy): sin velocidad fiable, no
+                               # afirmar 'asentado' (evita falsos asientos de aros en marcha)
+            v = np.hypot(tr["xy"][0] - tr["prev"][0], tr["xy"][1] - tr["prev"][1]) / dt
+            if v > self.seat_speed:
+                continue
+            d = [np.hypot(tr["xy"][0] - p[0], tr["xy"][1] - p[1]) for p in self.pegs]
+            i = int(np.argmin(d))
+            if d[i] <= self.place_r:
+                occ[i] = True
+        return occ
 
     # ------------------------------------------------------------- grippers
     def _update_grippers(self, t: float, arms: dict):
@@ -156,8 +167,8 @@ class PegTransferKinematic:
         if arms:
             self._update_grippers(t, arms)
 
-        for i, peg in enumerate(self.pegs):
-            occ = self._peg_occupied(peg, tracker)
+        occupancy = self._occupancy(tracker)
+        for i, occ in enumerate(occupancy):
             if settling:
                 self.occupied[i] = occ
                 self._cand[i] = None
