@@ -53,7 +53,7 @@ def _apply_override(cfg: dict, expr: str):
 
 
 def replay(rec_dir: Path, cfg: dict, save_overlay: Path | None = None,
-           quiet: bool = False) -> dict:
+           quiet: bool = False, collect: bool = False) -> dict:
     frames = sorted(_load_jsonl(rec_dir / "frames.jsonl"), key=lambda r: r["t"])
     tel = sorted(_load_jsonl(rec_dir / "telemetry.jsonl"), key=lambda r: r["t"])
     if not frames and not tel:
@@ -92,6 +92,7 @@ def replay(rec_dir: Path, cfg: dict, save_overlay: Path | None = None,
         return None if img is None else (img, rec["t"])
 
     ti, n_cycles, last_t = 0, 0, t0
+    wrist_samples: dict[str, list] = {}
     for group in cycles:
         t = max(fr["t"] for fr in group.values())
         while ti < len(tel) and tel[ti]["t"] <= t:      # telemetria hasta este instante
@@ -101,6 +102,14 @@ def replay(rec_dir: Path, cfg: dict, save_overlay: Path | None = None,
         side = load(group[side_ch]) if side_ch in group else None
         wrists = {ch: load(group[ch]) for ch in wrist_chs if ch in group}
         engine._process_cycle(t, top, side, wrists, record=False)
+        if collect:      # serie temporal del area de cada muñeca (para calibrar el umbral)
+            for ch, pkt in wrists.items():
+                ann = engine._wrist_annot.get(ch)
+                if pkt is None or ann is None:
+                    continue
+                _holding, frac, blob = ann
+                y_ok = blob is not None and blob[1] >= engine.wrist.min_y_frac * pkt[0].shape[0]
+                wrist_samples.setdefault(ch, []).append((pkt[1], frac, bool(y_ok)))
         if save_overlay and top is not None:
             img = top[0].copy()
             engine.annotate(top_ch, img)
@@ -116,12 +125,54 @@ def replay(rec_dir: Path, cfg: dict, save_overlay: Path | None = None,
 
     out = engine._stop(now=last_t)["data"]
     out["_cycles"] = n_cycles
+    out["_wrist"] = wrist_samples
     out["_fsm"] = {
         "transfers": engine.fsm.transfers, "valid": engine.fsm.valid_transfers,
         "no_handoff": engine.fsm.no_handoff, "handoffs": engine.fsm.handoffs,
         "grasps": engine.fsm.grasps, "errors": engine.fsm.errors,
     }
     return out
+
+
+def _episodes(rows, thr: float):
+    """(episodios, frames) en que la muñeca dio 'sujetando' con ese umbral. Un episodio es
+    una subida no->si: deberian ser ~2 por transferencia (agarra un brazo, agarra el otro)."""
+    ep, held, prev = 0, 0, False
+    for _t, frac, y_ok in rows:
+        cur = frac >= thr and y_ok
+        if cur:
+            held += 1
+            if not prev:
+                ep += 1
+        prev = cur
+    return ep, held
+
+
+def print_wrist_stats(samples: dict, thr_now: float, n_rings: int = 6):
+    """Distribucion del area detectada en cada muñeca + cuantos agarres daria cada umbral.
+    Sirve para elegir wrist_grasp_area_frac sin repetir la tarea con los robots."""
+    bins = [(0, .02), (.02, .05), (.05, .10), (.10, .15), (.15, .20),
+            (.20, .25), (.25, .30), (.30, .40), (.40, 1.01)]
+    for ch, rows in sorted(samples.items()):
+        vals = sorted(r[1] for r in rows)
+        if not vals:
+            continue
+        print(f"\nMUNECA '{ch}'  ({len(rows)} frames)")
+        pcts = [50, 75, 90, 95, 99, 100]
+        print("  area detectada: " +
+              "  ".join(f"p{p}={vals[min(len(vals) - 1, int(p / 100 * len(vals)))] * 100:.1f}%"
+                        for p in pcts))
+        print("  histograma:")
+        for lo, hi in bins:
+            n = sum(1 for v in vals if lo <= v < hi)
+            if n:
+                print(f"    {lo * 100:>4.0f}-{hi * 100:<4.0f}% {'#' * min(40, 1 + n * 40 // len(vals))} {n}")
+        print(f"  umbral -> agarres detectados (lo esperable es ~{2 * n_rings} en total, "
+              f"{n_rings} por muñeca):")
+        for thr in (.05, .08, .10, .12, .15, .17, .20, .22, .25, .30):
+            ep, held = _episodes(rows, thr)
+            mark = "   <-- actual" if abs(thr - thr_now) < 1e-9 else ""
+            print(f"    {thr * 100:>5.0f}% -> {ep:>4} agarres, {held:>5} frames sujetando{mark}")
 
 
 def main():
@@ -134,6 +185,12 @@ def main():
     ap.add_argument("--events", action="store_true", help="imprime los eventos detectados")
     ap.add_argument("--save_overlay", default=None,
                     help="carpeta donde guardar los frames cenitales con el overlay dibujado")
+    ap.add_argument("--stats", action="store_true",
+                    help="diagnostico de las camaras de muñeca: distribucion del area y cuantos "
+                         "agarres daria cada umbral (para calibrar wrist_grasp_area_frac)")
+    ap.add_argument("--sweep", default=None, metavar="CLAVE=v1,v2,v3",
+                    help="reproduce una vez por valor y compara. Ej: "
+                         "--sweep wrist_grasp_area_frac=0.15,0.20,0.25")
     args = ap.parse_args()
 
     rec_dir = Path(args.recording)
@@ -157,9 +214,27 @@ def main():
     print(f"  {manifest.get('duration_s', '?')}s · frames {manifest.get('frames', {})} · "
           f"telemetria {manifest.get('telemetry_samples', '?')} · {manifest.get('size_mb', '?')} MB")
     print(f"Config    : {src}" + (f"  (+{len(args.set)} override(s): {', '.join(args.set)})" if args.set else ""))
-    print("Reproduciendo...")
 
-    out = replay(rec_dir, cfg, save_overlay=Path(args.save_overlay) if args.save_overlay else None)
+    if args.sweep:                      # barrido: una reproduccion por valor
+        import copy
+        key, _, raw = args.sweep.partition("=")
+        values = [v.strip() for v in raw.split(",") if v.strip()]
+        print(f"Barrido de {key} sobre {len(values)} valores (esto tarda ~"
+              f"{len(values) * 20}s)...\n")
+        print(f"  {'valor':>10}  {'coloc':>6} {'validas':>8} {'sin_hand':>9} "
+              f"{'handoffs':>9} {'agarres':>8} {'score':>6}")
+        for v in values:
+            c = copy.deepcopy(cfg)
+            _apply_override(c, f"{key}={v}")
+            o = replay(rec_dir, c, quiet=True)
+            f = o["_fsm"]
+            print(f"  {v:>10}  {f['transfers']:>6} {f['valid']:>8} {f['no_handoff']:>9} "
+                  f"{f['handoffs']:>9} {f['grasps']:>8} {o['score']['total']:>6}")
+        return
+
+    print("Reproduciendo...")
+    out = replay(rec_dir, cfg, save_overlay=Path(args.save_overlay) if args.save_overlay else None,
+                 collect=args.stats)
     f, m, s = out["_fsm"], out["metrics"], out["score"]
 
     print(f"\nRESULTADO ({out['_cycles']} ciclos procesados)")
@@ -180,6 +255,10 @@ def main():
         print(f"  validas {om.get('validTransfers')} -> {m.get('validTransfers')}    "
               f"score {os_.get('total')} -> {s.get('total')}")
 
+    if args.stats:
+        print_wrist_stats(out.get("_wrist", {}),
+                          cfg.get("wrist_grasp_area_frac", 0.17),
+                          cfg.get("n_rings", 6))
     if args.events:
         print("\nEVENTOS")
         for e in out["events"]:

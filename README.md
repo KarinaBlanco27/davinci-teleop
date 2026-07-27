@@ -234,6 +234,12 @@ python -m vision.replay recordings/sess_123 --set place_radius_cm=3.0 --events
 
 # usar el config actual del sistema, y/o exportar los frames con el overlay dibujado
 python -m vision.replay recordings/sess_123 --config vision_config.json --save_overlay out/
+
+# CALIBRAR el umbral de agarre por muñeca sobre datos reales:
+#  --stats  = distribucion del area vista por cada muñeca + cuantos agarres daria cada umbral
+#  --sweep  = reproduce una vez por valor y compara validas/handoffs/score
+python -m vision.replay recordings/sess_123 --stats
+python -m vision.replay recordings/sess_123 --sweep wrist_grasp_area_frac=0.15,0.20,0.25,0.30
 ```
 
 El replay reconstruye los ciclos exactamente como ocurrieron, asi que reproduce el mismo
