@@ -22,6 +22,7 @@ Uso:
 
 import argparse
 import json
+import logging
 from pathlib import Path
 
 import cv2
@@ -176,6 +177,9 @@ def print_wrist_stats(samples: dict, thr_now: float, n_rings: int = 6):
 
 
 def main():
+    # La homografia la aporta ArUco en cada frame, asi que el aviso "vision SIN calibrar"
+    # del arranque del motor solo genera ruido al reproducir (y encima una vez por barrido).
+    logging.getLogger("vision.engine").setLevel(logging.ERROR)
     ap = argparse.ArgumentParser()
     ap.add_argument("recording", help="carpeta de la grabacion (recordings/<id>)")
     ap.add_argument("--config", default=None,
@@ -214,6 +218,14 @@ def main():
     print(f"  {manifest.get('duration_s', '?')}s · frames {manifest.get('frames', {})} · "
           f"telemetria {manifest.get('telemetry_samples', '?')} · {manifest.get('size_mb', '?')} MB")
     print(f"Config    : {src}" + (f"  (+{len(args.set)} override(s): {', '.join(args.set)})" if args.set else ""))
+    # Echo de los parametros que mas afectan al conteo: el config por defecto es el GRABADO,
+    # asi que un cambio posterior en vision_config.json (o en los defaults) NO se aplica aqui
+    # salvo que se pase --config o --set. Verlos evita reproducir con valores viejos sin notarlo.
+    print(f"  grasp_source={cfg.get('grasp_source')} "
+          f"grasp_min_current={cfg.get('grasp_min_current')} "
+          f"place_radius_cm={cfg.get('place_radius_cm')} "
+          f"seat_max_speed_cm_s={cfg.get('seat_max_speed_cm_s')} "
+          f"gripper_closed_below={cfg.get('gripper_closed_below')}")
 
     if args.sweep:                      # barrido: una reproduccion por valor
         import copy
