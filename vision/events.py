@@ -190,7 +190,12 @@ class PegTransferKinematic:
                         self.no_handoff += 1
                         self.errors += 1
                         self._log(t, f"placed_peg{i}_sin_handoff")
-                    # nueva transferencia: reinicia el rastreo de manos y el handoff
+                    # Nueva transferencia: se reinicia que brazos han agarrado. OJO: NO se
+                    # reinicia _seen_open. La colocacion se confirma con retraso (anti-rebote
+                    # + el aro se asienta mientras la pinza aun lo sujeta), asi que para
+                    # entonces el operador ya suele haber agarrado el siguiente aro. Si aqui
+                    # se borrara _seen_open, ese brazo —que ya esta CERRADO— nunca volveria a
+                    # marcarse como 'estuvo abierto' y su agarre no contaria en la siguiente
+                    # transferencia: se perdia el handoff y se marcaba sin_handoff.
                     self._handoff_pending = False
                     self._grabbed_since_place = {}
-                    self._seen_open = {}
