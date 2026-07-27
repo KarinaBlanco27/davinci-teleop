@@ -191,9 +191,10 @@ def build_arm_pc(robot, source, name, args, log, io_lock, latest) -> RTCPeerConn
         # frecuencia de telemetria y se cachean: cada lectura extra carga el bus serial,
         # que ya de por si pierde paquetes. Para detectar un agarre (que dura segundos)
         # sobra con ~5 Hz.
+        # (Present_Load no se lee: medido en este hardware no distingue el agarre —
+        #  abierto/cerrado dan valores solapados— y cada registro extra carga el bus.)
         sensors = {"n": 0, "vals": {}}
-        SENSOR_REGS = (("current", "Present_Current"), ("status", "Status"),
-                       ("load", "Present_Load"))
+        SENSOR_REGS = (("current", "Present_Current"), ("status", "Status"))
 
         def read_positions():
             with io_lock:
@@ -205,9 +206,8 @@ def build_arm_pc(robot, source, name, args, log, io_lock, latest) -> RTCPeerConn
                         vals = {}
                         for name, reg in SENSOR_REGS:
                             try:
-                                raw = int(robot.bus.read(reg, "gripper", normalize=False))
-                                # 'load' trae la magnitud en los bits 0-9 (el bit 10 es el signo)
-                                vals[f"gripper.{name}"] = float(raw & 0x3FF if name == "load" else raw)
+                                vals[f"gripper.{name}"] = float(int(
+                                    robot.bus.read(reg, "gripper", normalize=False)))
                             except Exception:
                                 pass
                         sensors["vals"] = vals

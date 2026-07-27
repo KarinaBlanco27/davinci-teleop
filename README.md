@@ -251,21 +251,24 @@ de "esta pinza sujeta el aro". Hay tres fuentes:
 
 | valor | señal | cuando usarla |
 |---|---|---|
-| `gripper` (def) | posicion del gripper (abierto ~99 vs cerrado <15) | simple y probado; no necesita nada extra |
+| `motor` (def) | posicion **Y** corriente del motor del gripper | la mas fiel a "sujeta un aro"; requiere `--gripper_sensors` |
+| `gripper` | posicion del gripper (abierto ~99 vs cerrado <15) | respaldo simple; no necesita nada extra |
 | `wrist` | camara de muñeca (un aro sujeto llena la vista) | no depende del bus serial, pero se cae si una camara de brazo falla |
-| `motor` | posicion **Y** esfuerzo del motor (corriente / alarma de sobrecarga) | lo mas fiel a "sujeta algo"; requiere `--gripper_sensors` |
 
-**Agarre por ESFUERZO DEL MOTOR (`grasp_source: "motor"`):** al cerrar sobre un aro, el
-motor del gripper no alcanza su posicion objetivo, la corriente sube y salta la proteccion
-de sobrecarga — es lo mismo que enciende el **LED rojo** del servo. Arranca el follower con
-`--gripper_sensors` y mira en el overlay los valores crudos `cur=` (corriente) y `st=`
-(registro Status) con la pinza (a) abierta, (b) cerrada al vacio y (c) cerrada sujetando un
-aro. Con esos numeros llena en el config:
-- `grasp_min_current`: entre el valor de (b) y el de (c).
-- `grasp_status_mask`: si al sujetar `st` deja de ser 0, pon `255` (cualquier alarma).
+**Agarre por ESFUERZO DEL MOTOR (por defecto):** al cerrar sobre un aro, el motor del
+gripper no alcanza su posicion objetivo y la corriente se dispara (es el mismo esfuerzo que
+enciende el **LED rojo** del servo). Medido en este hardware con `--gripper_sensors`, el
+valor `cur=` del overlay:
 
-Mientras ambos esten en `null`, `motor` se comporta como `gripper` (solo posicion), asi que
-no rompe nada: el overlay avisa con `SIN CALIBRAR(solo pos)`.
+| | abierta | cerrada al vacio | **cerrada con aro** |
+|---|---|---|---|
+| izquierdo | 0 | 4 | **280** |
+| derecho | 13 | 13 | **214** |
+
+Vacio nunca pasa de 13 y sujetando nunca baja de 214, asi que `grasp_min_current: 120` deja
+margen por ambos lados. Recalibra (mirando `cur=` en el overlay) si cambias de aros o pinza.
+Si arrancas **sin** `--gripper_sensors` no llega la corriente y degrada solo a posicion (el
+overlay lo avisa con `SIN CALIBRAR(solo pos)`), asi que nunca rompe la deteccion.
 
 **Deteccion de agarre/handoff por POSICION (por defecto):** el sistema detecta el
 agarre y el handoff por la **posicion** del gripper (abierto ~99 vs cerrado <35, umbral

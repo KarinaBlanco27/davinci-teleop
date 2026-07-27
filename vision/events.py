@@ -9,7 +9,8 @@
      como quitado+recolocado (esto causaba sobreconteo masivo, COLOC=50 para 5 aros).
 
   2. VALIDACION DE TECNICA con la telemetria de los grippers:
-       - AGARRE = pinza cerrada (por POSICION; la carga es opcional, ver grasp_min_load).
+       - AGARRE = señal que calcula el engine segun cfg.grasp_source (posicion del gripper,
+         camara de muñeca, o posicion + esfuerzo del motor).
        - HANDOFF BIMANUAL = AMBOS brazos agarraron el aro desde la ultima colocacion.
          No se detecta el instante exacto del intercambio (el aro queda OCLUIDO por los
          brazos en el centro), sino el hecho de que las dos pinzas lo tomaron durante la
@@ -21,9 +22,8 @@
 
 Entradas por tick:
   - tracker: RingTracker con las posiciones de los aros (XY en cm, vista cenital).
-  - arms: {brazo: {"closed": bool, "load": float|None}} estado de cada gripper.
-    'closed' viene del umbral de posicion; 'load' es la magnitud de carga (0-1000).
-    Si 'load' es None (no llega la señal), el agarre cae a solo-cerrado (degradado).
+  - arms: {brazo: {"closed": bool}} — 'closed' es la señal de AGARRE ya resuelta por el
+    engine (ver MetricsEngine._arms_state y cfg.grasp_source).
   - z_cm: altura del aro (camara lateral; opcional, solo para deteccion de errores).
 
 Sin telemetria de grippers (arms=None) se comporta como un contador de ocupacion puro.
@@ -44,8 +44,6 @@ class PegTransferKinematic:
         # contarlo como quitado+recolocado (elimina el sobreconteo por oclusion).
         self.vacate_debounce_s = cfg.get("vacate_debounce_s", 2.0)
         self.init_settle_s = cfg.get("init_settle_s", 1.5)      # tiempo para fijar el estado inicial
-        # Fusion cinematica
-        self.grasp_min_load = cfg.get("grasp_min_load", 50.0)
         self._reset()
 
     def _reset(self):
@@ -111,9 +109,9 @@ class PegTransferKinematic:
         del aro en el centro durante el intercambio (que rompia la deteccion por
         'aro en la linea media'). Los agarres son fiables; el handoff se apoya en ellos."""
         for name, st in arms.items():
-            load = st.get("load")
-            # Agarre: cerrado Y (con carga suficiente, o sin señal de carga -> degradado)
-            grasp = bool(st.get("closed")) and (load is None or load >= self.grasp_min_load)
+            # 'closed' YA es la señal de agarre definitiva: el engine la calcula segun
+            # cfg.grasp_source (posicion / camara de muñeca / esfuerzo del motor).
+            grasp = bool(st.get("closed"))
             prev = self._grasp.get(name, False)
             # En el arranque (settling) NO se cuenta: solo se fija el estado de partida.
             if not settling:

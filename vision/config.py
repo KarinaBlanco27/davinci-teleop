@@ -82,16 +82,19 @@ DEFAULTS = {
     # "motor":   posicion Y esfuerzo del motor del gripper (corriente/alarma) — al cerrar
     #            sobre un aro el motor no alcanza su objetivo y se fuerza (es lo que
     #            enciende el LED rojo). Requiere arrancar con --gripper_sensors.
-    "grasp_source": "gripper",
+    # Por defecto "motor": es la señal mas limpia medida en este hardware. Si el follower
+    # arranca SIN --gripper_sensors no llega la corriente y degrada solo a posicion.
+    "grasp_source": "motor",
 
-    # Umbrales de grasp_source="motor". Se calibran mirando 'cur=' y 'st=' en el overlay
-    # con la pinza: (a) abierta, (b) cerrada al vacio, (c) cerrada sujetando un aro.
-    #  - grasp_min_current: corriente minima para considerar que sujeta algo. null = no usar.
-    #  - grasp_status_mask: bits de alarma del registro Status que indican sobrecarga.
-    #    null = no usar. Si no sabes que bits son, deja null y usa la corriente; o pon 255
-    #    (cualquier alarma) si con la pinza al vacio 'st=0' y sujetando 'st' es distinto de 0.
-    # Si ambos quedan en null, "motor" se comporta como "gripper" (solo posicion).
-    "grasp_min_current": None,
+    # Umbrales de grasp_source="motor". Medido en este hardware (overlay 'cur='):
+    #   izquierdo  abierta=0   cerrada al vacio=4    cerrada con aro=280
+    #   derecho    abierta=13  cerrada al vacio=13   cerrada con aro=214
+    # Vacio nunca pasa de 13 y sujetando nunca baja de 214: 120 deja margen por ambos lados
+    # (9x sobre el ruido, 1.8x bajo el agarre mas flojo). Recalibra si cambias aros o pinza.
+    "grasp_min_current": 120.0,
+    # Bits de alarma del registro Status (lo que enciende el LED rojo). En este hardware
+    # 'st' se quedo en 0 siempre, asi que no se usa: basta la corriente. Pon 255 (cualquier
+    # alarma) solo si observas que 'st' cambia al sujetar. null = no usar.
     "grasp_status_mask": None,
     # Un aro esta SUJETO si su blob ocupa >= esta fraccion del area de la camara de muñeca
     # y esta en la zona baja (la punta de la pinza). Calibra con el % que muestra el overlay
@@ -100,14 +103,6 @@ DEFAULTS = {
     "wrist_grasp_area_frac": 0.17,
     "wrist_grasp_min_y_frac": 0.20,   # el aro sujeto esta por debajo de este % de altura
 
-    # --- FASE 1: fusion cinematica (handoff bimanual por POSICION del gripper) ---
-    # Por defecto el AGARRE se detecta por POSICION (abierto ~99 vs cerrado <35): es
-    # limpio y suficiente para los flancos abrir/cerrar del handoff. La carga del motor
-    # (grasp_min_load) SOLO se usa si arrancas el follower con --gripper_load; en los
-    # STS3215 con aros ligeros la carga no distingue agarre (solo sube al moverse), asi
-    # que normalmente se deja apagada. Si la activas, calibra grasp_min_load con el 'ld'
-    # del overlay (cerrado al vacio vs cerrado con aro).
-    "grasp_min_load": 50.0,
     # HANDOFF bimanual = AMBOS brazos agarraron el aro desde la ultima colocacion. No usa
     # la linea media (el aro queda ocluido por los brazos en el centro), solo los agarres.
 

@@ -188,10 +188,6 @@ class MetricsEngine:
         """Valor crudo del gripper por brazo (para calibrar el umbral desde el overlay)."""
         return {arm: rec.last_gripper() for arm, rec in self.recorders.items()}
 
-    def _grip_loads(self) -> dict:
-        """Carga (0-1000) del motor del gripper por brazo (para calibrar grasp_min_load)."""
-        return {arm: rec.last_load() for arm, rec in self.recorders.items()}
-
     def _motor_effort(self, rec) -> bool | None:
         """True/False si el motor del gripper esta FORZADO (sujetando algo), o None si no
         hay umbrales configurados / no llegan los sensores. Al cerrar sobre un aro el motor
@@ -230,7 +226,7 @@ class MetricsEngine:
                     effort = self._motor_effort(rec)
                     if effort is not None:
                         closed = effort
-            out[arm] = {"closed": closed, "load": rec.last_load() if rec else None}
+            out[arm] = {"closed": closed}
         return out
 
     def _worker_loop(self):
@@ -483,17 +479,14 @@ class MetricsEngine:
         above = self.cfg.get("gripper_closed_above")
         rule = f">{above:.0f}=cerrado" if above is not None else f"<{self.cfg.get('gripper_closed_below', 35.0):.0f}=cerrado"
         gv = self._grip_values()
-        gl = self._grip_loads()
-        grasp = getattr(self.fsm, "_grasp", {})  # agarre real por brazo (cerrado + carga)
+        grasp = getattr(self.fsm, "_grasp", {})  # agarre confirmado por brazo
 
         def gtxt(arm):
             v = gv.get(arm)
             if v is None:
                 return f"{arm[0].upper()}=--"
-            ld = gl.get(arm)
-            lt = "--" if ld is None else f"{ld:.0f}"
-            mark = "*" if grasp.get(arm) else " "  # * = agarre real confirmado
-            return f"{arm[0].upper()}={v:.0f}({'C' if self._is_closed(v) else 'O'}) ld={lt}{mark}"
+            mark = "*" if grasp.get(arm) else " "  # * = agarre confirmado
+            return f"{arm[0].upper()}={v:.0f}({'C' if self._is_closed(v) else 'O'}){mark}"
 
         if self.aruco.enabled and self.aruco.H is not None:
             calib = "ArUco OK"
