@@ -378,6 +378,8 @@ async def run_camera(cfg: dict, args):
 
 
 async def run(args):
+    if ENGINE is not None and args.record:
+        ENGINE.enable_recording(Path(__file__).parent / args.record_dir, args.record_quality)
     if ENGINE is not None and args.debug:
         ENGINE.set_debug(True)
     tasks = [asyncio.create_task(run_arm(cfg, args)) for cfg in args.arm]
@@ -469,6 +471,16 @@ def main():
              "agarres/handoffs). Nota: a mayor Hz el jerk amplifica el ruido del encoder, "
              "asi que subirlo NO mejora la medicion de temblor en este hardware.",
     )
+    parser.add_argument(
+        "--record", action="store_true",
+        help="Graba cada sesion (frames procesados + telemetria) en --record_dir para "
+             "poder reproducirla offline con 'python -m vision.replay <carpeta>'. Tambien "
+             "graba las pruebas hechas solo con el overlay de debug.",
+    )
+    parser.add_argument("--record_dir", default="recordings",
+                        help="carpeta raiz de las grabaciones (def: recordings)")
+    parser.add_argument("--record_quality", type=int, default=80,
+                        help="calidad JPEG de los frames grabados 1-100 (def: 80)")
     parser.add_argument("--watchdog_timeout_ms", type=int, default=500)
     # TURN opcional (para NAT estricto entre paises)
     parser.add_argument("--turn_url", default=None, help="ej. turn:host:3478")

@@ -8,3 +8,7 @@ calib_*.png
 
 # Capturas de prueba de camaras
 cam_*.png
+pick_pegs.png
+
+# Grabaciones de sesiones (--record): pesadas y locales de cada PC
+recordings/

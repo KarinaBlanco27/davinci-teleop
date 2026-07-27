@@ -216,6 +216,30 @@ arrancando el follower con `--debug`. Funciona aunque no haya sesion de evaluaci
 activa — ideal para ajustar el tablero fisico, los rangos HSV y los umbrales mirando
 en vivo. No afecta las metricas (solo cuentan durante una sesion).
 
+**Grabacion y replay de sesiones (para depurar sin repetir la tarea):** con `--record`,
+el esclavo guarda en `recordings/<id>/` los frames que procesa el motor de vision + la
+telemetria, con timestamps. Despues se puede **reproducir la sesion offline** y ver el
+efecto de cualquier cambio sobre los MISMOS datos, en segundos y sin los robots:
+
+```powershell
+# grabar (tambien graba las pruebas hechas solo con el overlay de debug)
+python follower_webrtc.py --arm ... --lan --record
+
+# reproducir la sesion tal cual se grabo (compara contra el resultado en vivo)
+python -m vision.replay recordings/sess_123
+
+# probar OTRO umbral sobre los mismos datos, sin tocar ningun archivo
+python -m vision.replay recordings/sess_123 --set wrist_grasp_area_frac=0.19
+python -m vision.replay recordings/sess_123 --set place_radius_cm=3.0 --events
+
+# usar el config actual del sistema, y/o exportar los frames con el overlay dibujado
+python -m vision.replay recordings/sess_123 --config vision_config.json --save_overlay out/
+```
+
+El replay reconstruye los ciclos exactamente como ocurrieron, asi que reproduce el mismo
+resultado que la sesion en vivo (lo verifica el manifest: imprime `identico` o `DIFIERE`).
+Ojo con el espacio en disco: ~2 MB/s de sesion (ajustable con `--record_quality`).
+
 **Deteccion de agarre/handoff por POSICION (por defecto):** el sistema detecta el
 agarre y el handoff por la **posicion** del gripper (abierto ~99 vs cerrado <35, umbral
 `gripper_closed_below`), que es limpia y suficiente. En los STS3215 con aros ligeros la
@@ -269,5 +293,6 @@ rangos HSV ajustables en `vision_config.json > hsv`).
 | `vision/detector.py` · `events.py` | PC esclavo | Deteccion de aros (color+tracking) y fusion cinematica (ocupacion + agarre por carga + handoff) |
 | `vision/kinematics.py` · `metrics.py` | PC esclavo | Cinematica directa SO-101, metricas y score |
 | `vision/calibrate.py` | PC esclavo | Calibracion de camaras (homografia + escala Z) |
+| `vision/recorder.py` · `replay.py` | PC esclavo | Graba sesiones (frames + telemetria) y las reproduce offline para depurar/ajustar |
 | `web/` (core/teleop/session/history/oculus) | navegador | Consola del operador (multi-brazo, evaluacion, VR) |
 | `follower_host.py` · `leader_client.py` | (version previa ZMQ, solo LAN, 1 brazo) | Alternativa sin WebRTC |

@@ -32,6 +32,7 @@ from .kinematics import (
     submovement_density,
 )
 from .metrics import compute_score
+from .recorder import SessionRecorder
 
 logger = logging.getLogger("vision.engine")
 
@@ -76,6 +77,9 @@ class MetricsEngine:
         self.debug = False
         self._annot = {"top": None, "side": None}    # ultimo resultado por rol
 
+        # Grabacion de sesiones (opcional; se activa con enable_recording()).
+        self.recorder = None
+
         if not self.top.calibrated:
             logger.warning("Vision SIN calibrar (falta homografia): corre calibrate.py. "
                            "Las metricas de telemetria funcionan igual.")
@@ -84,6 +88,12 @@ class MetricsEngine:
     @classmethod
     def load(cls, config_path) -> "MetricsEngine":
         return cls(cfgmod.load(Path(config_path)))
+
+    def enable_recording(self, root, quality: int = 80):
+        """Graba cada sesion (frames procesados + telemetria) en `root` para poder
+        reproducirla offline con vision/replay.py."""
+        self.recorder = SessionRecorder(root, quality=quality)
+        logger.info(f"Grabacion de sesiones ACTIVADA en {root}")
 
     # ------------------------------------------------------- ciclo de sesion
     def handle_session(self, msg: dict) -> dict | None:
@@ -108,28 +118,33 @@ class MetricsEngine:
         self.fsm.start(self._t0)
         self._last_z = None
         self.active = True
+        if self.recorder is not None:
+            if self.recorder.active:          # venia grabando en modo debug
+                self.recorder.stop()
+            self.recorder.start(self.session_id, self.cfg, self.roles)
         if self._worker is None or not self._worker.is_alive():
             self._worker = threading.Thread(target=self._worker_loop, daemon=True)
             self._worker.start()
         logger.info(f"Sesion de evaluacion iniciada: {self.session_id} "
                     f"(objetivo {self.target_sec:.0f}s)")
 
-    def _stop(self) -> dict:
+    def _stop(self, now: float | None = None) -> dict:
         self.active = False
-        metrics = self._compute_final()
+        metrics = self._compute_final(now)
         score = compute_score(metrics, self.target_sec, self.cfg.get("weights", {}),
                               self.cfg.get("n_rings", 6))
-        logger.info(f"Sesion {self.session_id} finalizada: score={score['total']} {metrics}")
-        return {
-            "type": "metrics_final",
-            "data": {
-                "id": self.session_id,
-                "metrics": metrics,
-                "score": score,
-                "events": list(self.fsm.events),
-                "transfers": self.fsm.transfers,
-            },
+        result = {
+            "id": self.session_id,
+            "metrics": metrics,
+            "score": score,
+            "events": list(self.fsm.events),
+            "transfers": self.fsm.transfers,
         }
+        if self.recorder is not None and self.recorder.active:
+            self.recorder.set_result({"metrics": metrics, "score": score})
+            self.recorder.stop()
+        logger.info(f"Sesion {self.session_id} finalizada: score={score['total']} {metrics}")
+        return {"type": "metrics_final", "data": result}
 
     # --------------------------------------------------------- ingesta de datos
     def offer_frame(self, channel: str, frame, t: float | None = None):
@@ -149,10 +164,13 @@ class MetricsEngine:
         # pero solo durante una sesion cuentan las metricas finales.
         if not (self.active or self.debug):
             return
+        t = t or time.time()
         rec = self.recorders.get(arm)
         if rec is None:
             rec = self.recorders[arm] = TrajectoryRecorder()
-        rec.add(t or time.time(), pos)
+        rec.add(t, pos)
+        if self.recorder is not None:
+            self.recorder.add_telemetry(arm, pos, t)
 
     # -------------------------------------------------------------- worker CV
     def _is_closed(self, v) -> bool:
@@ -201,45 +219,63 @@ class MetricsEngine:
                 side = self._frames.pop(self.roles.get("side"), None)
                 wrists = {ch: self._frames.pop(ch, None) for ch in self._wrist_arm}
             try:
-                # Muñecas: aro sujeto por cada pinza (señal de agarre robusta al serial).
-                # 'holding' es sticky: si no llega frame nuevo, se conserva el ultimo estado.
-                for ch, pkt in wrists.items():
-                    if pkt is not None:
-                        arm = self._wrist_arm[ch]
-                        holding, frac, blob = self.wrist.detect(pkt[0])
-                        self._holding[arm] = holding
-                        self._wrist_annot[ch] = (holding, frac, blob)
-                if side is not None:
-                    spts = self.detector.detect(side[0])
-                    self._last_z = self.side.height_cm(spts)
-                    self._annot["side"] = {
-                        "points": spts,
-                        "top_pt": min(spts, key=lambda p: p[1]) if spts else None,
-                        "z": self._last_z,
-                    }
-                if top is not None:
-                    # Homografia automatica por ArUco (si detecta los 4 marcadores)
-                    aruco_res = self.aruco.update(top[0])
-                    if self.aruco.H is not None:
-                        self.top.set_homography(self.aruco.H)
-                    pts = self.detector.detect(top[0])
-                    self.tracker.update(self.top.to_cm(pts), top[1])
-                    self._annot["top"] = {
-                        "rings_px": pts,
-                        "tracks": {tid: tr["xy"] for tid, tr in self.tracker.tracks.items()},
-                        "aruco": aruco_res,
-                    }
-                    # El contador SOLO avanza con un frame cenital fresco y homografia lista
-                    # (evita fijar un estado inicial 'todo vacio' antes de ver los aros).
-                    if (self.active or self.debug) and self.top.calibrated:
-                        self.fsm.tick(t, self.tracker, self._arms_state(), self._last_z)
+                self._process_cycle(t, top, side, wrists, record=True)
             except Exception as e:
                 logger.error(f"Error en worker de vision: {e}")
             time.sleep(max(0.0, period - (time.time() - t)))
 
+    def _process_cycle(self, t, top, side, wrists, record: bool = False):
+        """UN ciclo de procesamiento de vision. Lo usan tanto el worker en vivo como el
+        replay offline (vision/replay.py), para que reproducir una grabacion de exactamente
+        el mismo resultado que la sesion original. Cada argumento de frame es (frame, t) o None.
+        """
+        wrists = wrists or {}
+        rec = self.recorder if (record and self.recorder is not None and self.recorder.active) else None
+        if rec is not None:   # graba lo que se va a procesar (frames limpios, sin overlay)
+            for ch, pkt in wrists.items():
+                if pkt is not None:
+                    rec.add_frame(ch, pkt[0], pkt[1])
+            if side is not None:
+                rec.add_frame(self.roles.get("side"), side[0], side[1])
+            if top is not None:
+                rec.add_frame(self.roles.get("top"), top[0], top[1])
+
+        # Muñecas: aro sujeto por cada pinza (señal de agarre robusta al serial).
+        # 'holding' es sticky: si no llega frame nuevo, se conserva el ultimo estado.
+        for ch, pkt in wrists.items():
+            if pkt is not None:
+                arm = self._wrist_arm[ch]
+                holding, frac, blob = self.wrist.detect(pkt[0])
+                self._holding[arm] = holding
+                self._wrist_annot[ch] = (holding, frac, blob)
+        if side is not None:
+            spts = self.detector.detect(side[0])
+            self._last_z = self.side.height_cm(spts)
+            self._annot["side"] = {
+                "points": spts,
+                "top_pt": min(spts, key=lambda p: p[1]) if spts else None,
+                "z": self._last_z,
+            }
+        if top is not None:
+            # Homografia automatica por ArUco (si detecta los 4 marcadores)
+            aruco_res = self.aruco.update(top[0])
+            if self.aruco.H is not None:
+                self.top.set_homography(self.aruco.H)
+            pts = self.detector.detect(top[0])
+            self.tracker.update(self.top.to_cm(pts), top[1])
+            self._annot["top"] = {
+                "rings_px": pts,
+                "tracks": {tid: tr["xy"] for tid, tr in self.tracker.tracks.items()},
+                "aruco": aruco_res,
+            }
+            # El contador SOLO avanza con un frame cenital fresco y homografia lista
+            # (evita fijar un estado inicial 'todo vacio' antes de ver los aros).
+            if (self.active or self.debug) and self.top.calibrated:
+                self.fsm.tick(t, self.tracker, self._arms_state(), self._last_z)
+
     # ------------------------------------------------------------- metricas
-    def _compute_final(self) -> dict:
-        elapsed = time.time() - self._t0 if self._t0 else 0.0
+    def _compute_final(self, now: float | None = None) -> dict:
+        elapsed = (now or time.time()) - self._t0 if self._t0 else 0.0
         arms = {}
         for arm, rec in self.recorders.items():
             T, P, _ = rec.arrays()
@@ -314,9 +350,15 @@ class MetricsEngine:
             # que el estado inicial de los postes se fije de nuevo.
             if not self.active:
                 self.fsm.start(time.time())
+                # Con grabacion activada, depurar sin sesion tambien se graba (asi se
+                # puede reproducir offline una prueba hecha solo con el overlay).
+                if self.recorder is not None and not self.recorder.active:
+                    self.recorder.start(f"debug_{int(time.time())}", self.cfg, self.roles)
             if self._worker is None or not self._worker.is_alive():
                 self._worker = threading.Thread(target=self._worker_loop, daemon=True)
                 self._worker.start()
+        elif self.recorder is not None and self.recorder.active and not self.active:
+            self.recorder.stop()        # se apago el debug y no hay sesion -> cerrar grabacion
         logger.info(f"Overlay de depuracion: {'ON' if self.debug else 'OFF'}")
 
     def annotate(self, channel: str, frame):
@@ -349,7 +391,8 @@ class MetricsEngine:
             cv2.circle(frame, (int(cx), int(cy)), 16, col, 3)
         state = "SUJETO" if holding else "vacio"
         self._draw_status_panel(frame, [
-            f"muñeca {arm.upper()}: {state}   area={frac * 100:.1f}%  (umbral {self.wrist.area_frac * 100:.0f}%)",
+            # Sin acentos ni 'ñ': la fuente de OpenCV es ASCII y los dibuja como '??'.
+            f"muneca {arm.upper()}: {state}   area={frac * 100:.1f}%  (umbral {self.wrist.area_frac * 100:.0f}%)",
         ], color=(0, 220, 0) if holding else (0, 255, 255))
 
     @staticmethod
@@ -436,7 +479,7 @@ class MetricsEngine:
         if self.grasp_source == "wrist":
             def htxt(arm):
                 return f"{arm[0].upper()}={'SUJETO' if self._holding.get(arm) else 'vacio'}"
-            grasp_line = f"agarre por MUÑECA:  {htxt('left')}  {htxt('right')}"
+            grasp_line = f"agarre por MUNECA:  {htxt('left')}  {htxt('right')}"
         else:
             grasp_line = f"grip {gtxt('left')} {gtxt('right')}  (cerrado {rule})"
         lines = [
