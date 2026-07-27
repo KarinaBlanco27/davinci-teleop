@@ -30,12 +30,18 @@ import cv2
 
 logger = logging.getLogger("vision.recorder")
 
-_STOP = object()
-
 
 def _safe(name: str) -> str:
     """Nombre de canal utilizable como carpeta."""
     return re.sub(r"[^A-Za-z0-9_.-]", "_", str(name))
+
+
+def _write_json(path: Path, data: dict):
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            json.dump(data, f, indent=2, ensure_ascii=False)
+    except Exception as e:
+        logger.error(f"No se pudo escribir {path.name}: {e}")
 
 
 class SessionRecorder:
@@ -46,16 +52,13 @@ class SessionRecorder:
         self.dir = None
         self._q = None
         self._thread = None
-        self._manifest = {}
-        self._counts = {}
-        self._dropped = 0
-        self._n_tel = 0
-        self._t_first = None
-        self._t_last = None
+        self._last_thread = None
+        self._done = None
+        self._state = None       # estado propio de la grabacion en curso
 
     @property
     def active(self) -> bool:
-        return self._thread is not None and self._thread.is_alive()
+        return self._thread is not None
 
     # ------------------------------------------------------------------ ciclo
     def start(self, session_id, cfg: dict | None = None, roles: dict | None = None):
@@ -63,9 +66,7 @@ class SessionRecorder:
             return self.dir
         self.dir = self.root / _safe(session_id)
         self.dir.mkdir(parents=True, exist_ok=True)
-        self._counts, self._dropped, self._n_tel = {}, 0, 0
-        self._t_first = self._t_last = None
-        self._manifest = {
+        base = {
             "session_id": str(session_id),
             "started_at": time.time(),
             "started_at_iso": datetime.now().isoformat(timespec="seconds"),
@@ -73,9 +74,14 @@ class SessionRecorder:
             "jpeg_quality": self.quality,
             "config": cfg,
         }
-        self._write_manifest()
+        _write_json(self.dir / "manifest.json", base)
+        # El estado vive en un dict POR GRABACION (no en self): si se cierra una y se abre
+        # otra enseguida, el hilo que aun vacia la anterior sigue escribiendo en SU carpeta.
+        self._state = {"dir": self.dir, "base": base, "dropped": 0, "result": None}
         self._q = queue.Queue(maxsize=self.queue_max)
-        self._thread = threading.Thread(target=self._writer, daemon=True)
+        self._done = threading.Event()
+        self._thread = threading.Thread(
+            target=_writer_loop, args=(self._q, self._done, self._state, self.quality), daemon=True)
         self._thread.start()
         logger.info(f"Grabando sesion en {self.dir}")
         return self.dir
@@ -83,31 +89,31 @@ class SessionRecorder:
     def set_result(self, result: dict):
         """Guarda el resultado final (metricas/score) para poder comparar el replay
         contra lo que el sistema calculo en vivo."""
-        self._manifest["result"] = result
+        if self._state is not None:
+            self._state["result"] = result
 
     def stop(self):
+        """NO bloquea: solo avisa al hilo escritor, que termina de vaciar la cola y escribe
+        el manifest final por su cuenta. Es importante porque stop() se invoca desde el event
+        loop de asyncio (mensaje de fin de sesion) y bloquearlo ahi tumba WebRTC."""
         if not self.active:
             return None
-        self._q.put(_STOP)
-        self._thread.join(timeout=15.0)
-        self._thread = None
         d = self.dir
-        dur = (self._t_last - self._t_first) if (self._t_first and self._t_last) else 0.0
-        mb = sum(f.stat().st_size for f in d.rglob("*.jpg")) / 1e6 if d else 0.0
-        self._manifest.update({
-            "duration_s": round(dur, 2),
-            "frames": dict(self._counts),
-            "telemetry_samples": self._n_tel,
-            "dropped": self._dropped,
-            "size_mb": round(mb, 1),
-        })
-        self._write_manifest()
-        logger.info(
-            f"Grabacion terminada: {d}  ({dur:.0f}s, "
-            f"{sum(self._counts.values())} frames, {mb:.0f} MB"
-            + (f", {self._dropped} descartados por disco lento)" if self._dropped else ")")
-        )
+        self._done.set()
+        self._last_thread = self._thread
+        self._thread = None      # active=False de inmediato: deja de aceptar datos nuevos
+        self._q = None
+        self._state = None
         return d
+
+    def join(self, timeout: float = 20.0) -> bool:
+        """Espera a que el hilo escritor termine de volcar todo a disco. Para tests o un
+        cierre ordenado. NO llamar desde el event loop de asyncio (ver stop())."""
+        th = getattr(self, "_last_thread", None)
+        if th is None:
+            return True
+        th.join(timeout=timeout)
+        return not th.is_alive()
 
     # ----------------------------------------------------------------- ingesta
     def add_frame(self, channel, frame, t):
@@ -117,7 +123,7 @@ class SessionRecorder:
         try:
             self._q.put_nowait(("f", _safe(channel), frame, float(t)))
         except queue.Full:
-            self._dropped += 1
+            self._state["dropped"] += 1
 
     def add_telemetry(self, arm, pos: dict, t):
         if not self.active:
@@ -125,46 +131,61 @@ class SessionRecorder:
         try:
             self._q.put_nowait(("t", str(arm), dict(pos), float(t)))
         except queue.Full:
-            self._dropped += 1
+            self._state["dropped"] += 1
 
-    # ------------------------------------------------------------------ interno
-    def _track_time(self, t):
-        if self._t_first is None:
-            self._t_first = t
-        self._t_last = t
 
-    def _write_manifest(self):
-        try:
-            with open(self.dir / "manifest.json", "w", encoding="utf-8") as f:
-                json.dump(self._manifest, f, indent=2, ensure_ascii=False)
-        except Exception as e:
-            logger.error(f"No se pudo escribir el manifest: {e}")
-
-    def _writer(self):
-        enc = [int(cv2.IMWRITE_JPEG_QUALITY), self.quality]
-        try:
-            with open(self.dir / "frames.jsonl", "w", encoding="utf-8") as ff, \
-                 open(self.dir / "telemetry.jsonl", "w", encoding="utf-8") as tf:
-                while True:
-                    item = self._q.get()
-                    if item is _STOP:
+def _writer_loop(q: queue.Queue, done: threading.Event, state: dict, quality: int):
+    """Hilo escritor: consume la cola hasta que le pidan terminar Y la cola quede vacia,
+    y entonces escribe el manifest final con las estadisticas."""
+    d = state["dir"]
+    enc = [int(cv2.IMWRITE_JPEG_QUALITY), quality]
+    counts, n_tel, t_first, t_last = {}, 0, None, None
+    try:
+        with open(d / "frames.jsonl", "w", encoding="utf-8") as ff, \
+             open(d / "telemetry.jsonl", "w", encoding="utf-8") as tf:
+            while True:
+                try:
+                    item = q.get(timeout=0.2)
+                except queue.Empty:
+                    if done.is_set():
                         break
-                    try:
-                        if item[0] == "f":
-                            _, channel, frame, t = item
-                            n = self._counts.get(channel, 0)
-                            if n == 0:
-                                (self.dir / channel).mkdir(parents=True, exist_ok=True)
-                            self._counts[channel] = n + 1
-                            rel = f"{channel}/{n:06d}.jpg"
-                            cv2.imwrite(str(self.dir / rel), frame, enc)
-                            ff.write(json.dumps({"t": t, "channel": channel, "file": rel}) + "\n")
-                        else:
-                            _, arm, pos, t = item
-                            tf.write(json.dumps({"t": t, "arm": arm, "pos": pos}) + "\n")
-                            self._n_tel += 1
-                        self._track_time(t)
-                    except Exception as e:
-                        logger.error(f"Error grabando un dato: {e}")
-        except Exception as e:
-            logger.error(f"Error abriendo los archivos de grabacion: {e}")
+                    continue
+                try:
+                    if item[0] == "f":
+                        _, channel, frame, t = item
+                        n = counts.get(channel, 0)
+                        if n == 0:
+                            (d / channel).mkdir(parents=True, exist_ok=True)
+                        counts[channel] = n + 1
+                        rel = f"{channel}/{n:06d}.jpg"
+                        cv2.imwrite(str(d / rel), frame, enc)
+                        ff.write(json.dumps({"t": t, "channel": channel, "file": rel}) + "\n")
+                    else:
+                        _, arm, pos, t = item
+                        tf.write(json.dumps({"t": t, "arm": arm, "pos": pos}) + "\n")
+                        n_tel += 1
+                    if t_first is None:
+                        t_first = t
+                    t_last = t
+                except Exception as e:
+                    logger.error(f"Error grabando un dato: {e}")
+    except Exception as e:
+        logger.error(f"Error abriendo los archivos de grabacion: {e}")
+
+    dur = (t_last - t_first) if (t_first and t_last) else 0.0
+    mb = sum(f.stat().st_size for f in d.rglob("*.jpg")) / 1e6
+    manifest = dict(state["base"])
+    manifest.update({
+        "duration_s": round(dur, 2),
+        "frames": counts,
+        "telemetry_samples": n_tel,
+        "dropped": state["dropped"],
+        "size_mb": round(mb, 1),
+    })
+    if state.get("result"):
+        manifest["result"] = state["result"]
+    _write_json(d / "manifest.json", manifest)
+    logger.info(
+        f"Grabacion terminada: {d}  ({dur:.0f}s, {sum(counts.values())} frames, {mb:.0f} MB"
+        + (f", {state['dropped']} descartados por disco lento)" if state["dropped"] else ")")
+    )
