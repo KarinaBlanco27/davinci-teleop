@@ -249,6 +249,12 @@ def main():
     print(f"Grabacion : {rec_dir}")
     print(f"  {manifest.get('duration_s', '?')}s · frames {manifest.get('frames', {})} · "
           f"telemetria {manifest.get('telemetry_samples', '?')} · {manifest.get('size_mb', '?')} MB")
+    dropped = manifest.get("dropped") or 0
+    if dropped:
+        # Sin esos frames el replay procesa MENOS ciclos que la sesion en vivo, asi que su
+        # resultado puede diferir legitimamente: no es un fallo de la logica.
+        print(f"  AVISO: {dropped} frames descartados al grabar (disco lento) -> el replay "
+              f"no reproduce exactamente la sesion en vivo")
     print(f"Config    : {src}" + (f"  (+{len(args.set)} override(s): {', '.join(args.set)})" if args.set else ""))
     # Echo de los parametros que mas afectan al conteo: el config por defecto es el GRABADO,
     # asi que un cambio posterior en vision_config.json (o en los defaults) NO se aplica aqui

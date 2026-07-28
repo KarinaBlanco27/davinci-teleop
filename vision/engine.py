@@ -260,10 +260,16 @@ class MetricsEngine:
         wrists = wrists or {}
         rec = self.recorder if (record and self.recorder is not None and self.recorder.active) else None
         if rec is not None:   # graba lo que se va a procesar (frames limpios, sin overlay)
-            for ch, pkt in wrists.items():
-                if pkt is not None:
-                    rec.add_frame(ch, pkt[0], pkt[1])
-            if side is not None:
+            # Solo los canales que la evaluacion USA. Con grasp_source="motor" el agarre sale
+            # de la corriente del gripper, asi que las camaras de muñeca no influyen en nada:
+            # grabarlas triplicaba la escritura a disco y provocaba descartes de frames (la
+            # cola tiene tope), y un frame descartado hace que el replay procese menos ciclos
+            # que la sesion en vivo y no la reproduzca fielmente.
+            if self.grasp_source == "wrist":
+                for ch, pkt in wrists.items():
+                    if pkt is not None:
+                        rec.add_frame(ch, pkt[0], pkt[1])
+            if side is not None and self.side.calibrated:
                 rec.add_frame(self.roles.get("side"), side[0], side[1])
             if top is not None:
                 rec.add_frame(self.roles.get("top"), top[0], top[1])
