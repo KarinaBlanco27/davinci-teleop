@@ -31,6 +31,10 @@ Sin telemetria de grippers (arms=None) se comporta como un contador de ocupacion
 
 import numpy as np
 
+# Antiguedad maxima (s) de un track para tenerlo en cuenta en la ocupacion. El RingTracker
+# conserva los tracks que deja de ver hasta LOST_SEC, y esos ya no dicen donde esta el aro.
+STALE_TRACK_S = 0.5
+
 
 class PegTransferKinematic:
     def __init__(self, cfg: dict):
@@ -64,6 +68,7 @@ class PegTransferKinematic:
         self._grasp = {}                 # brazo -> bool (agarre en el tick previo)
         self._grabbed_since_place = {}   # brazo -> bool (agarro desde la ultima colocacion)
         self._seen_open = {}             # brazo -> bool (estuvo abierto en el tramo actual)
+        self._last_release_t = None      # ultimo instante en que un brazo solto
         self._handoff_pending = False    # ambos brazos agarraron -> handoff, aun sin colocar
 
     def start(self, t0: float | None = None):
@@ -87,7 +92,7 @@ class PegTransferKinematic:
         self.events.append({"t": round(t - (self._t0 or t), 2), "label": label})
 
     # ---------------------------------------------------------------- ocupacion
-    def _occupancy(self, tracker) -> list:
+    def _occupancy(self, tracker, now: float | None = None) -> list:
         """Ocupacion de todos los postes en este tick.
 
         Cada aro ASENTADO (casi quieto) se asigna a UN SOLO poste: el mas cercano. Antes
@@ -100,6 +105,12 @@ class PegTransferKinematic:
         if not self.pegs:
             return occ
         for tr in tracker.tracks.values():
+            # Track OBSOLETO: el tracker conserva los que deja de ver (hasta LOST_SEC) con su
+            # ultima posicion. Si se tuvieran en cuenta, un aro que ya se fue seguiria marcando
+            # su poste anterior como ocupado durante ~1.5 s — y al llevar un aro por encima de
+            # varios postes se iban acumulando ocupaciones fantasma en todos ellos.
+            if now is not None and now - tr["t"] > STALE_TRACK_S:
+                continue
             dt = tr["t"] - tr["prev_t"]
             if dt <= 0:
                 continue       # track recien creado (prev==xy): sin velocidad fiable, no
@@ -136,6 +147,7 @@ class PegTransferKinematic:
             if not grasp:
                 self._seen_open[name] = True     # el brazo estuvo abierto
                 if prev and not first:
+                    self._last_release_t = t     # se solto algo: habilita confirmar colocaciones
                     self._log(t, f"release_{name}")
                 continue
             if self._seen_open.get(name):        # cerrado tras haber estado abierto = agarre
@@ -166,8 +178,13 @@ class PegTransferKinematic:
 
         if arms:
             self._update_grippers(t, arms)
+        # Un aro SUJETO no esta colocado, aunque este quieto sobre un poste. Sin esto, un aro
+        # que se lleva despacio (o se detiene) sobre varios postes iba marcando cada uno como
+        # una colocacion: un solo handoff generaba varias transferencias. Ademas la colocacion
+        # se confirmaba antes de soltar (placed_peg0 a 30.66s con release_left a 33.14s).
+        holding = any(bool(st.get("closed")) for st in (arms or {}).values())
 
-        occupancy = self._occupancy(tracker)
+        occupancy = self._occupancy(tracker, t)
         for i, occ in enumerate(occupancy):
             if settling:
                 self.occupied[i] = occ
@@ -182,6 +199,14 @@ class PegTransferKinematic:
             if self._cand[i] is None or self._cand[i][0] != occ:
                 self._cand[i] = (occ, t)
             elif t - self._cand[i][1] >= deb:
+                # Un aro SUJETO no esta colocado: no confirmar mientras una pinza sostenga
+                # algo, SALVO que se haya soltado despues de empezar este candidato (caso de
+                # encadenar rapido: se suelta el aro y se agarra el siguiente antes de que la
+                # colocacion termine de confirmarse).
+                released_since = (self._last_release_t is not None
+                                  and self._last_release_t >= self._cand[i][1])
+                if occ and holding and not released_since:
+                    continue
                 self.occupied[i] = occ
                 self._cand[i] = None
                 # Cuenta SOLO la primera vez que este poste se ocupa (anti-parpadeo por
