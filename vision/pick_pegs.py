@@ -79,10 +79,12 @@ def main():
 
     def commit():
         pegs_cm = top.to_cm(pegs_px)
-        cfg["board"]["pegs"] = [[round(float(x), 2), round(float(y), 2)] for x, y in pegs_cm]
-        cfgmod.save(cfg, CONFIG_PATH)
-        print(f"Guardados {len(pegs_cm)} postes en {CONFIG_PATH}:")
-        for i, p in enumerate(cfg["board"]["pegs"]):
+        pegs = [[round(float(x), 2), round(float(y), 2)] for x, y in pegs_cm]
+        # Guarda SOLO los postes (no el config entero): asi el archivo local no congela los
+        # parametros de algoritmo del dia ni bloquea las mejoras posteriores del codigo.
+        cfgmod.update({"board": {"pegs": pegs}}, CONFIG_PATH)
+        print(f"Guardados {len(pegs)} postes en {CONFIG_PATH}:")
+        for i, p in enumerate(pegs):
             print(f"  poste {i + 1}: {p} cm")
 
     if has_gui():

@@ -135,6 +135,23 @@ def save(cfg: dict, path) -> None:
         json.dump(cfg, f, indent=2, ensure_ascii=False)
 
 
+def update(changes: dict, path) -> dict:
+    """Guarda SOLO las claves indicadas, fusionandolas con lo que ya hubiera en el archivo.
+
+    Los scripts de calibracion deben usar esto en vez de save(load(...)): guardar el config
+    COMPLETO congela en el archivo los parametros de algoritmo del dia y, como el archivo tiene
+    prioridad sobre estos DEFAULTS, bloquea cualquier mejora posterior del codigo. (Paso de
+    verdad: place_radius_cm se quedo en 2.5 en un equipo mientras el codigo ya usaba 3.5.)"""
+    p = Path(path)
+    local = {}
+    if p.exists():
+        with open(p, encoding="utf-8") as f:
+            local = json.load(f)
+    _deep_merge(local, changes)
+    save(local, p)
+    return local
+
+
 def _deep_merge(base: dict, other: dict) -> None:
     for k, v in other.items():
         if isinstance(v, dict) and isinstance(base.get(k), dict):

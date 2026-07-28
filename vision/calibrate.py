@@ -119,7 +119,13 @@ def main():
     cfg["side"]["px_per_cm"] = px / args.ref_height_cm
     print(f"Lateral: mesa y={mesa[1]:.0f}px, escala={cfg['side']['px_per_cm']:.2f} px/cm")
 
-    cfgmod.save(cfg, CONFIG_PATH)
+    # Guarda SOLO lo calibrado (no el config entero): asi el archivo local no congela los
+    # parametros de algoritmo del dia ni bloquea las mejoras posteriores del codigo.
+    cfgmod.update({
+        "homography": cfg["homography"],
+        "board": {k: cfg["board"][k] for k in ("width_cm", "height_cm", "midline_x_cm", "pegs")},
+        "side": cfg["side"],
+    }, CONFIG_PATH)
     print(f"\nGuardado en {CONFIG_PATH}. Ya puedes arrancar follower_webrtc.py.")
 
 
