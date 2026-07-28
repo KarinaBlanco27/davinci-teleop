@@ -68,7 +68,6 @@ class PegTransferKinematic:
         self._grasp = {}                 # brazo -> bool (agarre en el tick previo)
         self._grabbed_since_place = {}   # brazo -> bool (agarro desde la ultima colocacion)
         self._seen_open = {}             # brazo -> bool (estuvo abierto en el tramo actual)
-        self._last_release_t = None      # ultimo instante en que un brazo solto
         self._handoff_pending = False    # ambos brazos agarraron -> handoff, aun sin colocar
 
     def start(self, t0: float | None = None):
@@ -147,7 +146,6 @@ class PegTransferKinematic:
             if not grasp:
                 self._seen_open[name] = True     # el brazo estuvo abierto
                 if prev and not first:
-                    self._last_release_t = t     # se solto algo: habilita confirmar colocaciones
                     self._log(t, f"release_{name}")
                 continue
             if self._seen_open.get(name):        # cerrado tras haber estado abierto = agarre
@@ -204,13 +202,12 @@ class PegTransferKinematic:
             if self._cand[i] is None or self._cand[i][0] != occ:
                 self._cand[i] = (occ, t)
             elif t - self._cand[i][1] >= deb:
-                # Un aro SUJETO no esta colocado: no confirmar mientras una pinza sostenga
-                # algo, SALVO que se haya soltado despues de empezar este candidato (caso de
-                # encadenar rapido: se suelta el aro y se agarra el siguiente antes de que la
-                # colocacion termine de confirmarse).
-                released_since = (self._last_release_t is not None
-                                  and self._last_release_t >= self._cand[i][1])
-                if occ and holding and not released_since:
+                # Un aro SUJETO no esta colocado: se exige que NINGUNA pinza sostenga nada.
+                # No vale con "hubo un soltar": en el handoff tambien se suelta, pero el aro
+                # sigue en la otra pinza — y esas colocaciones se confirmaban en el instante
+                # del handoff, quitandole el credito a la colocacion real (que salia despues
+                # marcada sin_handoff).
+                if occ and holding:
                     continue
                 self.occupied[i] = occ
                 self._cand[i] = None
