@@ -49,6 +49,7 @@ class PegTransferKinematic:
         self.vacate_debounce_s = cfg.get("vacate_debounce_s", 2.0)
         self.init_settle_s = cfg.get("init_settle_s", 1.5)      # tiempo para fijar el estado inicial
         self.drop_debounce_s = cfg.get("drop_debounce_s", 0.8)  # aro suelto en reposo = caida
+        self.max_grasps_per_transfer = cfg.get("max_grasps_per_transfer", 2)
         self._reset()
 
     def _reset(self):
@@ -62,6 +63,9 @@ class PegTransferKinematic:
         self.handoffs = 0                # handoffs bimanuales detectados
         self.grasps = 0                  # agarres reales detectados
         self.drops = 0                   # aros caidos en el tablero (fuera de todo poste)
+        self.regrasps = 0                # agarres de mas (un handoff limpio necesita 2)
+        self._grasps_seg = 0             # agarres en la transferencia en curso
+        self._drops_seg = 0              # caidas ya penalizadas en la transferencia en curso
         self.errors = 0                  # errores totales (caidas + colocar sin handoff)
         self._drop_since = None          # instante en que se vio el aro suelto
         self._drop_open = False          # caida actual ya contada (se rearma al recogerlo)
@@ -161,6 +165,7 @@ class PegTransferKinematic:
                 self._maybe_handoff(t)
                 if not prev:
                     self.grasps += 1
+                    self._grasps_seg += 1
                     self._log(t, f"grasp_{name}")
 
     # ---------------------------------------------------------------- caidas
@@ -182,6 +187,7 @@ class PegTransferKinematic:
         elif not self._drop_open and t - self._drop_since >= self.drop_debounce_s:
             self._drop_open = True
             self.drops += 1
+            self._drops_seg += 1
             self.errors += 1
             self._log(t, "drop")
 
@@ -276,6 +282,19 @@ class PegTransferKinematic:
                         self.no_handoff += 1
                         self.errors += 1
                         self._log(t, f"placed_peg{i}_sin_handoff")
+                    # Un handoff limpio necesita 2 agarres (uno por brazo). Los de mas
+                    # delatan un fallo: se solto el aro y hubo que recogerlo, o el agarre
+                    # fallo y se repitio. Detecta el tropiezo aunque el aro caiga sobre un
+                    # poste (ahi la caida no se puede ver geometricamente).
+                    # Se descuentan las caidas ya penalizadas en esta transferencia: cada una
+                    # obliga a un agarre extra, y seria el MISMO tropiezo contado dos veces.
+                    extra = max(0, self._grasps_seg - self.max_grasps_per_transfer
+                                - self._drops_seg)
+                    if extra:
+                        self.regrasps += extra
+                        self.errors += extra
+                        self._log(t, f"reagarres_{extra}")
+                    self._grasps_seg = self._drops_seg = 0
                     # Nueva transferencia: se reinicia que brazos han agarrado. OJO: NO se
                     # reinicia _seen_open. La colocacion se confirma con retraso (anti-rebote
                     # + el aro se asienta mientras la pinza aun lo sujeta), asi que para

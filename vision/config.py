@@ -73,6 +73,10 @@ DEFAULTS = {
                                    # empiezan ocupados, sin contarlos. No transferir en estos seg.
     "drop_debounce_s": 0.8,        # un aro en reposo FUERA de todo poste, con las pinzas abiertas,
                                    # se cuenta como CAIDA pasado este tiempo (error de la tarea)
+    "max_grasps_per_transfer": 2,  # un handoff limpio usa 2 agarres (uno por brazo). Cada agarre
+                                   # de mas cuenta como error: delata que se solto el aro y hubo
+                                   # que recogerlo, incluso si cayo sobre un poste (donde la
+                                   # caida no se puede detectar geometricamente)
     "lift_z_cm": 2.0,              # altura minima (cm) para "levantado" (solo camara lateral)
 
     # Umbral de "pinza cerrada". Ponlo JUSTO por encima del valor de cerrado, NO a la mitad:

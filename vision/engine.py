@@ -345,6 +345,7 @@ class MetricsEngine:
             "handoffs": self.fsm.handoffs,
             "grasps": self.fsm.grasps,
             "drops": self.fsm.drops,
+            "regrasps": self.fsm.regrasps,
             "errors": self.fsm.errors,
         }
 
