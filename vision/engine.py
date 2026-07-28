@@ -114,6 +114,11 @@ class MetricsEngine:
         self.target_sec = float(msg.get("targetSec") or 300.0)
         self._t0 = time.time()
         self.recorders = {}
+        # Descarta los frames que quedaron sin procesar de una sesion anterior: el worker los
+        # consumiria con su timestamp VIEJO, inflando la duracion medida (se vio un replay de
+        # 227 s para una sesion de 80) y fijando el baseline con una imagen antigua del tablero.
+        with self._frames_lock:
+            self._frames.clear()
         self.tracker = RingTracker(self.cfg.get("n_rings", 6))
         self.fsm.start(self._t0)
         self._last_z = None
@@ -374,6 +379,8 @@ class MetricsEngine:
             # que el estado inicial de los postes se fije de nuevo.
             if not self.active:
                 self.fsm.start(time.time())
+                with self._frames_lock:      # descarta frames viejos (ver _start)
+                    self._frames.clear()
                 # Con grabacion activada, depurar sin sesion tambien se graba (asi se
                 # puede reproducir offline una prueba hecha solo con el overlay).
                 if self.recorder is not None and not self.recorder.active:
