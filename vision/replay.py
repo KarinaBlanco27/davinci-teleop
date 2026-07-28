@@ -149,6 +149,38 @@ def _episodes(rows, thr: float):
     return ep, held
 
 
+def print_gripper_stats(tel: list, cfg: dict):
+    """Corriente y posicion del gripper por brazo a lo largo de la sesion, y cuantos agarres
+    daria cada umbral. Sirve para ver si un agarre real se perdio por quedar bajo el umbral."""
+    thr = cfg.get("grasp_min_current")
+    closed_below = cfg.get("gripper_closed_below", 15.0)
+    by_arm: dict[str, list] = {}
+    for r in tel:
+        pos = r.get("pos", {})
+        cur = pos.get("gripper.current")
+        if cur is not None:
+            by_arm.setdefault(r["arm"], []).append((r["t"], pos.get("gripper.pos"), cur))
+    if not by_arm:
+        print("\n(la grabacion no trae gripper.current: se grabo sin --gripper_sensors)")
+        return
+    for arm, rows in sorted(by_arm.items()):
+        curs = sorted(c for _t, _p, c in rows)
+        print(f"\nGRIPPER '{arm}'  ({len(rows)} muestras con corriente)")
+        print("  corriente: " + "  ".join(
+            f"p{p}={curs[min(len(curs) - 1, int(p / 100 * len(curs)))]:.0f}"
+            for p in (50, 75, 90, 95, 99, 100)))
+        print(f"  umbral -> agarres (cerrado pos<{closed_below:.0f} Y corriente>=umbral):")
+        for cand in (40, 60, 80, 100, 120, 150, 200, 250):
+            ep, prev = 0, False
+            for _t, p, c in rows:
+                cur_g = (p is not None and p < closed_below) and c >= cand
+                if cur_g and not prev:
+                    ep += 1
+                prev = cur_g
+            mark = "   <-- actual" if thr is not None and abs(cand - thr) < 1e-9 else ""
+            print(f"    {cand:>5} -> {ep:>4} agarres{mark}")
+
+
 def print_wrist_stats(samples: dict, thr_now: float, n_rings: int = 6):
     """Distribucion del area detectada en cada muñeca + cuantos agarres daria cada umbral.
     Sirve para elegir wrist_grasp_area_frac sin repetir la tarea con los robots."""
@@ -268,9 +300,11 @@ def main():
               f"score {os_.get('total')} -> {s.get('total')}")
 
     if args.stats:
-        print_wrist_stats(out.get("_wrist", {}),
-                          cfg.get("wrist_grasp_area_frac", 0.17),
-                          cfg.get("n_rings", 6))
+        print_gripper_stats(_load_jsonl(rec_dir / "telemetry.jsonl"), cfg)
+        if cfg.get("grasp_source") == "wrist":
+            print_wrist_stats(out.get("_wrist", {}),
+                              cfg.get("wrist_grasp_area_frac", 0.17),
+                              cfg.get("n_rings", 6))
     if args.events:
         print("\nEVENTOS")
         for e in out["events"]:

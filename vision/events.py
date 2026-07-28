@@ -65,6 +65,7 @@ class PegTransferKinematic:
         self.errors = 0                  # errores totales (caidas + colocar sin handoff)
         self._drop_since = None          # instante en que se vio el aro suelto
         self._drop_open = False          # caida actual ya contada (se rearma al recogerlo)
+        self._origin_side = None         # -1 izq / +1 der: lado donde empiezan los aros
         self.events = []
         self._t0 = None
         self._init_until = None
@@ -213,6 +214,13 @@ class PegTransferKinematic:
 
         resting = self._resting_rings(tracker, t)
         if not settling:
+            # Al terminar el arranque se fija cual es el lado de ORIGEN: el que empieza con
+            # mas aros. Colocar un aro de vuelta en ese lado no es una transferencia.
+            if self._origin_side is None:
+                left, right = self.side_counts()
+                # 0 = indeterminado (empate: p.ej. el tablero arranca vacio). En ese caso la
+                # restriccion no se aplica, en vez de adivinar un lado.
+                self._origin_side = 0 if left == right else (-1 if left > right else 1)
             self._check_drop(t, resting, holding)
         occupancy = [False] * len(self.pegs)
         for i, d in resting:
@@ -249,6 +257,13 @@ class PegTransferKinematic:
                 # Cuenta SOLO la primera vez que este poste se ocupa (anti-parpadeo por
                 # oclusion: un aro ya colocado que el brazo tapa y reaparece no recuenta).
                 if occ and not self._ever_counted[i]:
+                    # Devolver un aro al lado de ORIGEN no es una transferencia: la tarea es
+                    # pasarlos al otro lado. Sin esto, dejar caer un aro cerca de su propio
+                    # poste se contaba como una colocacion (placed_peg6 en el lado de origen).
+                    side = -1 if self.pegs[i][0] < self.mid_x else 1
+                    if side == self._origin_side:      # 0 (indeterminado) nunca coincide
+                        self._log(t, f"returned_peg{i}")
+                        continue
                     self._ever_counted[i] = True
                     self.transfers += 1
                     # VALIDA = ambos brazos agarraron el aro en ESTA transferencia.
