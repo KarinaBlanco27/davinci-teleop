@@ -1,16 +1,18 @@
 """Fusion de metricas y calculo del score global para Peg Transfer.
 
 Modelo de score:
-    total = CALIDAD (ponderada) * FINALIZACION (fraccion) - CASTIGO_ERRORES
+    total = CALIDAD (ponderada) * FINALIZACION - CASTIGO_POR_ERRORES
 
   - CALIDAD = promedio ponderado de tiempo, economia, suavidad y bimanual (0-100).
-  - FINALIZACION = transferencias validas / n_rings (0-1). Multiplica: completar 0
-    aros -> score ~0 aunque el movimiento sea suave (la finalizacion es el resultado).
-  - CASTIGO = ERROR_PENALTY por cada error (p.ej. colocar sin handoff).
+  - FINALIZACION = aros colocados en el lado destino / n_rings (0-1). Multiplica: dejar la
+    tarea a medias hunde el score aunque el movimiento sea bueno.
+  - CASTIGO = suma de los errores, cada tipo con su peso (una caida pesa mas que un reagarre).
 
-Pesos por defecto de CALIDAD (ajustables en vision_config.json > weights):
-  tiempo 20% · economia 25% · suavidad 35% · bimanual 20%
-La longitud de trayectoria se reporta como metrica informativa.
+IMPORTANTE — la FINALIZACION cuenta las colocaciones, NO las validas. Antes usaba las validas
+y una colocacion sin handoff castigaba DOS veces (bajaba la finalizacion Y sumaba error): con
+calidad 80 costaba ~21 puntos, frente a los 8 de una caida. Es decir, el sistema penalizaba
+2.7x mas olvidar el handoff que dejar caer un aro — al reves de lo que importa en cirugia.
+Ahora cada fallo cuenta una sola vez, con su peso.
 """
 
 import numpy as np
@@ -23,20 +25,22 @@ DEFAULT_WEIGHTS = {
     "bimanual": 0.20,
 }
 
-# Puntos que resta cada error (colocacion sin handoff, etc.).
-ERROR_PENALTY = 8.0
+# Puntos que resta cada error, por tipo. Una CAIDA es el fallo mas grave (en cirugia soltar
+# un objeto lo es); colocar sin handoff es un fallo de tecnica; un reagarre es un tropiezo
+# menor. PROVISIONAL: pesos por criterio, no medidos con datos de varios operadores.
+DEFAULT_PENALTIES = {"drop": 10.0, "no_handoff": 6.0, "regrasp": 4.0}
+ERROR_PENALTY = 8.0          # respaldo si solo se conoce el total de errores
 
 
-def time_score(actual_sec: float, target_sec: float) -> float:
-    """100 si terminas en <= 60% del objetivo; decae linealmente hasta 0 en 2x objetivo."""
-    if actual_sec <= 0:
+def time_score(actual_sec: float, fast_sec: float, slow_sec: float) -> float:
+    """100 si termina en <= fast_sec, 0 si tarda >= slow_sec, lineal entre medias."""
+    if actual_sec <= 0 or slow_sec <= fast_sec:
         return 0.0
-    fast, slow = 0.6 * target_sec, 2.0 * target_sec
-    if actual_sec <= fast:
+    if actual_sec <= fast_sec:
         return 100.0
-    if actual_sec >= slow:
+    if actual_sec >= slow_sec:
         return 0.0
-    return float(100.0 * (slow - actual_sec) / (slow - fast))
+    return float(100.0 * (slow_sec - actual_sec) / (slow_sec - fast_sec))
 
 
 def level_for(total) -> str:
@@ -50,12 +54,28 @@ def level_for(total) -> str:
     return "Principiante"
 
 
-def compute_score(metrics: dict, target_sec: float, weights: dict, n_rings: int = 6) -> dict:
-    """total = calidad_ponderada * fraccion_completada - castigo_errores, en 0-100.
-    Las metricas de calidad None se excluyen y sus pesos se renormalizan. El peso de cada
-    componente sale de `weights`, con respaldo por-clave en DEFAULT_WEIGHTS."""
+def _penalty(metrics: dict, cfg: dict) -> float:
+    """Castigo total. Usa el desglose por tipo si esta disponible; si solo hay un total de
+    errores (grabaciones antiguas), cae al castigo plano."""
+    pen = {**DEFAULT_PENALTIES, **(cfg.get("error_penalties") or {})}
+    detail = {k: metrics.get(m) for k, m in
+              (("drop", "drops"), ("no_handoff", "noHandoff"), ("regrasp", "regrasps"))}
+    if all(v is None for v in detail.values()):
+        return ERROR_PENALTY * (metrics.get("errors") or 0)
+    return sum(pen.get(k, 0.0) * (v or 0) for k, v in detail.items())
+
+
+def compute_score(metrics: dict, target_sec: float, cfg: dict | None = None) -> dict:
+    """total = calidad_ponderada * fraccion_completada - castigo_errores, en 0-100."""
+    cfg = cfg or {}
+    weights = cfg.get("weights") or {}
+    n_rings = cfg.get("n_rings", 6)
+    # Anclajes de tiempo explicitos; si no estan, se derivan del objetivo de la tarea.
+    fast = cfg.get("time_fast_s") or 0.6 * target_sec
+    slow = cfg.get("time_slow_s") or 2.0 * target_sec
+
     quality_parts = {
-        "time": time_score(metrics.get("completionTimeSec") or 0, target_sec)
+        "time": time_score(metrics.get("completionTimeSec") or 0, fast, slow)
         if metrics.get("completionTimeSec") else None,
         "economy": metrics.get("economyOfMotion"),
         "smoothness": metrics.get("smoothness"),
@@ -74,15 +94,19 @@ def compute_score(metrics: dict, target_sec: float, weights: dict, n_rings: int 
         return {"total": None, "level": level_for(None)}
     quality = sum(v * wt(k) for k, v in avail.items()) / wsum          # 0-100
 
+    # FINALIZACION: aros colocados en el destino (no las validas; ver nota de arriba).
     completion = 1.0
     if n_rings and n_rings > 0:
-        completion = min(1.0, (metrics.get("validTransfers") or 0) / n_rings)
+        done = metrics.get("transfers")
+        if done is None:
+            done = metrics.get("validTransfers") or 0
+        completion = min(1.0, done / n_rings)
 
-    penalty = ERROR_PENALTY * (metrics.get("errors") or 0)
-    total = int(np.clip(round(quality * completion - penalty), 0, 100))
+    total = int(np.clip(round(quality * completion - _penalty(metrics, cfg)), 0, 100))
     return {
         "total": total,
         "level": level_for(total),
-        "quality": int(round(quality)),          # calidad del movimiento (sin finalizacion)
+        "quality": int(round(quality)),              # calidad del movimiento (sin finalizacion)
         "completion": int(round(100 * completion)),  # % de la tarea completada
+        "penalty": int(round(_penalty(metrics, cfg))),
     }

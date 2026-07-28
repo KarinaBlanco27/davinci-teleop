@@ -221,10 +221,24 @@ def bimanual_parts(TL, PL, TR, PR):
     return float(balance), overlap
 
 
+# Solapamiento (fraccion de tiempo con los DOS brazos en movimiento) que se considera
+# excelente. No es 1.0: en peg transfer los brazos se turnan por necesidad — solo pueden
+# solaparse durante el handoff y mientras uno coloca y el otro va a por el siguiente aro.
+# PROVISIONAL: fijado por criterio; medir con operadores de distintos niveles (Fase 3).
+OVERLAP_TARGET = 0.5
+# Peso del balance dentro del score. Bajo a proposito: en esta tarea el balance sale ~1.0
+# SIEMPRE (ambos brazos hacen lo mismo por construccion), asi que era una constante que
+# ocupaba la mitad del score e impedia bajar de 50. Se queda solo como control de que
+# efectivamente se usan los dos brazos.
+BALANCE_WEIGHT = 0.25
+
+
 def bimanual_score(TL, PL, TR, PR) -> float | None:
-    """Coordinacion bimanual 0-100: 50% balance de aporte + 50% solapamiento temporal."""
+    """Coordinacion bimanual 0-100. Manda el SOLAPAMIENTO (la destreza que de verdad varia);
+    el balance solo aporta un 25% como comprobacion de que se usan ambos brazos."""
     parts = bimanual_parts(TL, PL, TR, PR)
     if parts is None:
         return None
     balance, overlap = parts
-    return float(np.clip(100.0 * (0.5 * balance + 0.5 * overlap), 0, 100))
+    ov = min(overlap / OVERLAP_TARGET, 1.0) if OVERLAP_TARGET > 0 else 0.0
+    return float(np.clip(100.0 * (BALANCE_WEIGHT * balance + (1 - BALANCE_WEIGHT) * ov), 0, 100))

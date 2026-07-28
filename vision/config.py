@@ -125,6 +125,20 @@ DEFAULTS = {
     # calidad*finalizacion - castigo_errores (ver metrics.py): la finalizacion multiplica
     # (0 aros -> ~0) y cada error resta, asi que aqui solo van las 4 metricas de calidad.
     "weights": {"time": 0.20, "economy": 0.25, "smoothness": 0.35, "bimanual": 0.20},
+
+    # Anclajes del componente TIEMPO (segundos para las 6 transferencias): fast=100 puntos,
+    # slow=0, lineal entre medias. Antes se derivaban del objetivo de la tarea (0.6x y 2x de
+    # 300 s = 180 y 600), asi que TODO lo que bajara de 180 s puntuaba 100 y el componente era
+    # una constante inutil: dos sesiones de 108 y 117 s daban ambas 100.
+    # Referencia: un operador CON PRACTICA hace la tarea en ~110 s. Se pone el extremo rapido
+    # algo por debajo (90 s) para que quede margen de mejora, y el lento en 360 s para que la
+    # escala cubra tambien a un principiante (que tarda bastante mas).
+    "time_fast_s": 90.0,
+    "time_slow_s": 360.0,
+
+    # Puntos que resta cada error segun su tipo. Una caida es el fallo mas grave; colocar sin
+    # handoff es de tecnica; un reagarre es un tropiezo menor. PROVISIONAL (por criterio).
+    "error_penalties": {"drop": 10.0, "no_handoff": 6.0, "regrasp": 4.0},
 }
 
 

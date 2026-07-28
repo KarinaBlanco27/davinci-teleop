@@ -137,8 +137,7 @@ class MetricsEngine:
     def _stop(self, now: float | None = None) -> dict:
         self.active = False
         metrics = self._compute_final(now)
-        score = compute_score(metrics, self.target_sec, self.cfg.get("weights", {}),
-                              self.cfg.get("n_rings", 6))
+        score = compute_score(metrics, self.target_sec, self.cfg)
         result = {
             "id": self.session_id,
             "metrics": metrics,
