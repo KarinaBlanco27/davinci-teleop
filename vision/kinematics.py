@@ -170,8 +170,13 @@ def submovement_density(T: np.ndarray, P: np.ndarray) -> float | None:
     return peaks / active
 
 
-# Rango del mapeo densidad-de-submovimientos -> 0-100 (picos/s; a calibrar, Paso 3).
-SUBMOV_SMOOTH, SUBMOV_SHAKY = 1.0, 3.5
+# Rango del mapeo densidad-de-submovimientos -> 0-100 (picos/s).
+# Medido en sesiones reales de este sistema: 0.84 - 1.32 submov/s. Con el rango anterior
+# (1.0 -> 3.5) todo eso caia en 87-100 y la metrica quedaba saturada: cuatro medidas de dos
+# sesiones muy distintas dieron 99, 99, 100, 100 — no discriminaba nada.
+# PROVISIONAL: el extremo "tembloroso" no se ha podido medir (haria falta un operador
+# novato; es parte del dataset de la Fase 3). Ajustar cuando haya datos de varios niveles.
+SUBMOV_SMOOTH, SUBMOV_SHAKY = 0.8, 2.0
 
 
 def smoothness_score(T: np.ndarray, P: np.ndarray) -> float | None:
@@ -183,9 +188,20 @@ def smoothness_score(T: np.ndarray, P: np.ndarray) -> float | None:
     return float(np.clip(100.0 * (SUBMOV_SHAKY - d) / (SUBMOV_SHAKY - SUBMOV_SMOOTH), 0, 100))
 
 
-def bimanual_score(TL, PL, TR, PR) -> float | None:
-    """Coordinacion bimanual 0-100: 50% balance de actividad + 50% correlacion temporal
-    de los perfiles de velocidad de ambos brazos."""
+def bimanual_parts(TL, PL, TR, PR):
+    """(balance, solapamiento) de la coordinacion bimanual, o None.
+
+    - balance: ambos brazos aportan un recorrido parecido (0-1).
+    - solapamiento: de todo el tiempo en que ALGUN brazo se mueve, que fraccion se mueven
+      LOS DOS. Es la destreza bimanual real en peg transfer: mientras un brazo coloca el
+      aro, el otro ya deberia estar yendo a por el siguiente. Un novato mueve un brazo a
+      la vez (solapamiento bajo); un experto los solapa.
+
+    Antes se usaba la CORRELACION de los perfiles de velocidad, y en esta tarea siempre
+    daba ~0: los brazos se turnan (cuando uno se mueve el otro espera), asi que sus
+    velocidades estan anti-correlacionadas. El score quedaba clavado en ~50 = balance/2,
+    sin discriminar nada (medido: 52.6 y 54.3 en dos sesiones muy distintas).
+    """
     if TL is None or TR is None:
         return None
     t0, t1 = max(TL[0], TR[0]), min(TL[-1], TR[-1])
@@ -194,10 +210,21 @@ def bimanual_score(TL, PL, TR, PR) -> float | None:
     grid = np.arange(t0, t1, 0.05)
     sL = np.interp(grid, TL, _speed(TL, PL))
     sR = np.interp(grid, TR, _speed(TR, PR))
+    movL, movR = sL > V_MOVE, sR > V_MOVE
+    active = movL | movR
+    n_active = int(np.count_nonzero(active))
+    if n_active < 10:
+        return None
+    overlap = float(np.count_nonzero(movL & movR)) / n_active
     eL, eR = path_length(PL), path_length(PR)
     balance = 1.0 - abs(eL - eR) / max(eL + eR, 1e-6)
-    if np.std(sL) < 1e-6 or np.std(sR) < 1e-6:
-        corr = 0.0
-    else:
-        corr = float(np.corrcoef(sL, sR)[0, 1])
-    return float(np.clip(100.0 * (0.5 * balance + 0.5 * max(corr, 0.0)), 0, 100))
+    return float(balance), overlap
+
+
+def bimanual_score(TL, PL, TR, PR) -> float | None:
+    """Coordinacion bimanual 0-100: 50% balance de aporte + 50% solapamiento temporal."""
+    parts = bimanual_parts(TL, PL, TR, PR)
+    if parts is None:
+        return None
+    balance, overlap = parts
+    return float(np.clip(100.0 * (0.5 * balance + 0.5 * overlap), 0, 100))

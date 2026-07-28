@@ -24,6 +24,7 @@ from .detector import ArucoBoard, ColorRingDetector, RingTracker, SideView, TopV
 from .events import PegTransferKinematic
 from .kinematics import (
     TrajectoryRecorder,
+    bimanual_parts,
     bimanual_score,
     economy_of_motion,
     ldlj,
@@ -318,6 +319,10 @@ class MetricsEngine:
         bim = None
         if "left" in arms and "right" in arms:
             bim = bimanual_score(*arms["left"], *arms["right"])
+            parts = bimanual_parts(*arms["left"], *arms["right"])
+            if parts:
+                logger.info(f"[CALIB bimanual] balance={parts[0]:.2f} "
+                            f"solapamiento={parts[1]:.2f} -> {bim:.0f}/100")
 
         # Diagnostico de CALIBRACION (Paso 3): valores CRUDOS por brazo. Copia estas
         # lineas de la consola del follower al terminar cada sesion de prueba.
