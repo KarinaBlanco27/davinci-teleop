@@ -344,6 +344,7 @@ class MetricsEngine:
             "noHandoff": self.fsm.no_handoff,
             "handoffs": self.fsm.handoffs,
             "grasps": self.fsm.grasps,
+            "drops": self.fsm.drops,
             "errors": self.fsm.errors,
         }
 
@@ -528,8 +529,8 @@ class MetricsEngine:
         lines = [
             f"[{calib}]  aros IZQ={lc} DER={rc}   COLOC={self.fsm.transfers} "
             f"(validas={self.fsm.valid_transfers} sin_handoff={self.fsm.no_handoff})",
-            f"handoffs={self.fsm.handoffs}  agarres={self.fsm.grasps}   "
-            f"sesion={'SI' if self.active else 'no(debug)'}",
+            f"handoffs={self.fsm.handoffs}  agarres={self.fsm.grasps}  "
+            f"caidas={self.fsm.drops}   sesion={'SI' if self.active else 'no(debug)'}",
             grasp_line,
         ]
         # Franja oscura de fondo + texto de UNA sola pasada (antialias). Antes se

@@ -48,6 +48,7 @@ class PegTransferKinematic:
         # contarlo como quitado+recolocado (elimina el sobreconteo por oclusion).
         self.vacate_debounce_s = cfg.get("vacate_debounce_s", 2.0)
         self.init_settle_s = cfg.get("init_settle_s", 1.5)      # tiempo para fijar el estado inicial
+        self.drop_debounce_s = cfg.get("drop_debounce_s", 0.8)  # aro suelto en reposo = caida
         self._reset()
 
     def _reset(self):
@@ -60,7 +61,10 @@ class PegTransferKinematic:
         self.no_handoff = 0              # colocaciones SIN handoff previo (tecnica incompleta)
         self.handoffs = 0                # handoffs bimanuales detectados
         self.grasps = 0                  # agarres reales detectados
-        self.errors = 0                  # errores (drops, etc.)
+        self.drops = 0                   # aros caidos en el tablero (fuera de todo poste)
+        self.errors = 0                  # errores totales (caidas + colocar sin handoff)
+        self._drop_since = None          # instante en que se vio el aro suelto
+        self._drop_open = False          # caida actual ya contada (se rearma al recogerlo)
         self.events = []
         self._t0 = None
         self._init_until = None
@@ -91,6 +95,26 @@ class PegTransferKinematic:
         self.events.append({"t": round(t - (self._t0 or t), 2), "label": label})
 
     # ---------------------------------------------------------------- ocupacion
+    def _resting_rings(self, tracker, now: float | None = None):
+        """Aros EN REPOSO en este tick: [(indice del poste mas cercano, distancia_cm), ...].
+        Filtra los tracks obsoletos y los que se estan moviendo."""
+        out = []
+        if not self.pegs:
+            return out
+        for tr in tracker.tracks.values():
+            if now is not None and now - tr["t"] > STALE_TRACK_S:
+                continue
+            dt = tr["t"] - tr["prev_t"]
+            if dt <= 0:
+                continue
+            v = np.hypot(tr["xy"][0] - tr["prev"][0], tr["xy"][1] - tr["prev"][1]) / dt
+            if v > self.seat_speed:
+                continue
+            d = [np.hypot(tr["xy"][0] - p[0], tr["xy"][1] - p[1]) for p in self.pegs]
+            i = int(np.argmin(d))
+            out.append((i, d[i]))
+        return out
+
     def _occupancy(self, tracker, now: float | None = None) -> list:
         """Ocupacion de todos los postes en este tick.
 
@@ -101,25 +125,8 @@ class PegTransferKinematic:
         (y, por el limite de n_rings, otras transferencias reales se perdian).
         La condicion 'casi quieto' evita contar un aro que solo pasa por encima."""
         occ = [False] * len(self.pegs)
-        if not self.pegs:
-            return occ
-        for tr in tracker.tracks.values():
-            # Track OBSOLETO: el tracker conserva los que deja de ver (hasta LOST_SEC) con su
-            # ultima posicion. Si se tuvieran en cuenta, un aro que ya se fue seguiria marcando
-            # su poste anterior como ocupado durante ~1.5 s — y al llevar un aro por encima de
-            # varios postes se iban acumulando ocupaciones fantasma en todos ellos.
-            if now is not None and now - tr["t"] > STALE_TRACK_S:
-                continue
-            dt = tr["t"] - tr["prev_t"]
-            if dt <= 0:
-                continue       # track recien creado (prev==xy): sin velocidad fiable, no
-                               # afirmar 'asentado' (evita falsos asientos de aros en marcha)
-            v = np.hypot(tr["xy"][0] - tr["prev"][0], tr["xy"][1] - tr["prev"][1]) / dt
-            if v > self.seat_speed:
-                continue
-            d = [np.hypot(tr["xy"][0] - p[0], tr["xy"][1] - p[1]) for p in self.pegs]
-            i = int(np.argmin(d))
-            if d[i] <= self.place_r:
+        for i, d in self._resting_rings(tracker, now):
+            if d <= self.place_r:
                 occ[i] = True
         return occ
 
@@ -155,6 +162,28 @@ class PegTransferKinematic:
                     self.grasps += 1
                     self._log(t, f"grasp_{name}")
 
+    # ---------------------------------------------------------------- caidas
+    def _check_drop(self, t: float, resting, holding: bool):
+        """Aro CAIDO: en reposo sobre el tablero pero fuera de todo poste, sin ninguna pinza
+        sujetando. Es un error de la tarea (en peg transfer una caida penaliza), y el aro se
+        puede recoger y seguir. Se cuenta UNA vez por caida: el contador se rearma cuando ya
+        no queda ningun aro suelto (es decir, cuando lo recogen o lo colocan)."""
+        # Solo tras el primer agarre: asi un aro mal puesto ANTES de empezar no cuenta como
+        # caida, y no depende de que el tablero este perfecto al arrancar.
+        loose = (not holding and self.grasps > 0
+                 and any(d > self.place_r for _i, d in resting))
+        if not loose:
+            self._drop_since = None
+            self._drop_open = False        # rearmado: listo para detectar la siguiente caida
+            return
+        if self._drop_since is None:
+            self._drop_since = t
+        elif not self._drop_open and t - self._drop_since >= self.drop_debounce_s:
+            self._drop_open = True
+            self.drops += 1
+            self.errors += 1
+            self._log(t, "drop")
+
     def _maybe_handoff(self, t: float):
         """Si dos brazos distintos agarraron el aro desde la ultima colocacion, es un
         handoff bimanual (se pasaron el aro de una pinza a la otra)."""
@@ -182,7 +211,13 @@ class PegTransferKinematic:
         # se confirmaba antes de soltar (placed_peg0 a 30.66s con release_left a 33.14s).
         holding = any(bool(st.get("closed")) for st in (arms or {}).values())
 
-        occupancy = self._occupancy(tracker, t)
+        resting = self._resting_rings(tracker, t)
+        if not settling:
+            self._check_drop(t, resting, holding)
+        occupancy = [False] * len(self.pegs)
+        for i, d in resting:
+            if d <= self.place_r:
+                occupancy[i] = True
         for i, occ in enumerate(occupancy):
             if settling:
                 # UNION sobre toda la ventana de arranque: un aro visto en CUALQUIER momento

@@ -71,6 +71,8 @@ DEFAULTS = {
                                    # tape un aro asentado sin contarlo como quitado+recolocado
     "init_settle_s": 2.5,          # ventana (desde el 1er frame procesado) para fijar que postes
                                    # empiezan ocupados, sin contarlos. No transferir en estos seg.
+    "drop_debounce_s": 0.8,        # un aro en reposo FUERA de todo poste, con las pinzas abiertas,
+                                   # se cuenta como CAIDA pasado este tiempo (error de la tarea)
     "lift_z_cm": 2.0,              # altura minima (cm) para "levantado" (solo camara lateral)
 
     # Umbral de "pinza cerrada". Ponlo JUSTO por encima del valor de cerrado, NO a la mitad:

@@ -199,7 +199,7 @@ incompleta). Al finalizar, el esclavo calcula y envia:
 | Longitud de trayectoria (m) | telemetria (cinematica directa) |
 | Suavidad /100 | telemetria (LDLJ, anti-temblor) |
 | Coordinacion bimanual (%) | telemetria (balance + correlacion de velocidad) |
-| Errores | vision + fusion |
+| Errores (caidas + colocar sin handoff) | vision + fusion |
 
 Score global = **CALIDAD × FINALIZACION − CASTIGO_ERRORES**. La calidad es el promedio
 ponderado de tiempo/economia/suavidad/bimanual (pesos en `vision_config.json > weights`,
