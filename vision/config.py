@@ -15,7 +15,10 @@ DEFAULTS = {
     # wrist_left/wrist_right = las camaras en las MUÑECAS de los brazos (para detectar
     # el agarre/handoff por vision, independiente del bus serial). Suelen ser los mismos
     # canales que los brazos ("left"/"right").
-    "cameras": {"top": "general1", "side": "general2", "wrist_left": "left", "wrist_right": "right"},
+    # 'side' (lateral) queda en null: nunca se calibro, la altura Z la aproxima la cinematica
+    # y la evaluacion no la usaba. Para reactivarla: poner "general2" aqui, calibrarla con
+    # vision/calibrate.py y añadirla a VIEWS en web/core.js.
+    "cameras": {"top": "general1", "side": None, "wrist_left": "left", "wrist_right": "right"},
 
     # Tablero peg transfer (cm, en coords del tablero). El origen (0,0) es la esquina
     # superior-izquierda vista desde la camara cenital. 12 postes: 6 izquierda + 6 derecha

@@ -11,13 +11,17 @@ window.App = window.App || {};
  * (globales para compatibilidad con oculus.js; tambien expuestas en App.config)
  * ------------------------------------------------------------------------- */
 const ARMS = ["left", "right"];              // pares maestro/esclavo (cada uno con SU camara de brazo)
-const VIEWS = ["general1", "general2"];       // camaras generales (solo video, sin brazo)
+// Camaras generales (solo video, sin brazo). 'general1' es la CENITAL, con la que se evalua.
+// La lateral 'general2' se retiro: no estaba calibrada, la evaluacion no la usaba (la altura
+// la aproxima la cinematica) y solo ocupaba un hueco vacio en el panel. Para recuperarla:
+// añadirla aqui, poner cameras.side en vision_config.json y lanzarla con --camera general2:N.
+const VIEWS = ["general1"];
 const ALL = [...ARMS, ...VIEWS];
 const hasRobot = (name) => ARMS.includes(name);
 
 // Etiquetas legibles por canal (los nombres internos = salas de señalizacion)
-App.LABELS = { left: "Left Arm", right: "Right Arm", general1: "General 1", general2: "General 2" };
-App.SHORT = { left: "L", right: "R", general1: "Gen 1", general2: "Gen 2" };
+App.LABELS = { left: "Left Arm", right: "Right Arm", general1: "Top view" };
+App.SHORT = { left: "L", right: "R", general1: "Top" };
 App.label = (name) => App.LABELS[name] || (name.charAt(0).toUpperCase() + name.slice(1));
 App.shortLabel = (name) => App.SHORT[name] || App.label(name);
 const MOTORS = ["shoulder_pan", "shoulder_lift", "elbow_flex", "wrist_flex", "wrist_roll", "gripper"];

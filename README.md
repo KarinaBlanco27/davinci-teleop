@@ -49,24 +49,23 @@ ipconfig    # busca "Direccion IPv4" del adaptador WiFi, ej. 192.168.10.104
 ```
 
 ### PC ESCLAVO
-El sistema usa **4 cámaras**: una por brazo (`--arm ...:indice`) y dos generales
-(`--camera nombre:indice`):
+El sistema usa **3 cámaras**: una por brazo (`--arm ...:indice`) y la cenital
+(`--camera general1:indice`), que es con la que se evalúa:
 ```powershell
 python examples\davinci_sim\follower_webrtc.py ^
     --arm left:COM4:follower_left:3 ^
     --arm right:COM5:follower_right:1 ^
     --camera general1:2 ^
-    --camera general2:0 ^
     --signal_url=ws://192.168.10.104:8090/signal
 ```
 - `--arm` es `nombre:puerto:id:indice_camara` (cámara del brazo). Usa `-1` si un brazo no tiene cámara.
 - `--camera` es `nombre:indice_camara` (cámara general, sin brazo).
 - **Cada cámara necesita su propio índice** (no se puede abrir la misma dos veces).
 - Los nombres de las cámaras generales (`general1`, `general2`) deben coincidir con la
-  lista `VIEWS` de `web/core.js`.
+  lista `VIEWS` de `web/core.js` (la lateral `general2` se retiro: no se usaba).
 
 ### En la consola web
-Pulsa **«Conectar»**. Veras las 4 cámaras y la telemetria de ambos brazos.
+Pulsa **«Conectar»**. Veras las 3 cámaras y la telemetria de ambos brazos.
 Al mover cada brazo maestro, su esclavo correspondiente lo replica.
 
 ### Modo Oculus (operación en VR)
@@ -88,7 +87,7 @@ correspondientes (los nombres deben coincidir en todos):
 
 **Cámaras generales (sin brazo):**
 1. `follower_webrtc.py`: un `--camera nombre:cam` por cámara
-2. `web/core.js`: la línea `const VIEWS = ["general1", "general2"];`
+2. `web/core.js`: la línea `const VIEWS = ["general1"];`
 
 ---
 

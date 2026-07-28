@@ -76,8 +76,9 @@
   const DEFAULT_LAYOUT = {
     left:     { pos: "-1.75 1.5 -2.8", rot: "0 22 0" },
     right:    { pos: "1.75 1.5 -2.8",  rot: "0 -22 0" },
-    general1: { pos: "-1.95 2.55 -3.2", rot: "0 20 0" },
-    general2: { pos: "1.95 2.55 -3.2",  rot: "0 -20 0" },
+    // Cenital centrada sobre los dos paneles de brazo (antes iba desplazada a la izquierda
+    // para dejar sitio a la lateral, que ya no existe).
+    general1: { pos: "0 2.6 -3.2", rot: "0 0 0" },
   };
   function layoutFor(name, i, n) {
     if (DEFAULT_LAYOUT[name]) return DEFAULT_LAYOUT[name];
