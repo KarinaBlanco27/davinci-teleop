@@ -187,7 +187,12 @@ class PegTransferKinematic:
         occupancy = self._occupancy(tracker, t)
         for i, occ in enumerate(occupancy):
             if settling:
-                self.occupied[i] = occ
+                # UNION sobre toda la ventana de arranque: un aro visto en CUALQUIER momento
+                # cuenta como estado inicial. Antes mandaba el ultimo instante, asi que un
+                # parpadeo del detector (o un brazo tapando el poste justo al final del
+                # arranque) dejaba ese poste como vacio, y al reaparecer el aro se contaba
+                # como una colocacion nueva — una transferencia fantasma.
+                self.occupied[i] = self.occupied[i] or occ
                 self._cand[i] = None
                 continue
             if occ == self.occupied[i]:
