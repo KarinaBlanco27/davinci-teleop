@@ -124,7 +124,7 @@ class MetricsEngine:
         self._last_z = None
         self.active = True
         if self.recorder is not None:
-            if self.recorder.active:          # venia grabando en modo debug
+            if self.recorder.active:          # sesion anterior sin cerrar: no encadenar datos
                 self.recorder.stop()
             self.recorder.start(self.session_id, self.cfg, self.roles)
         if self._worker is None or not self._worker.is_alive():
@@ -383,15 +383,12 @@ class MetricsEngine:
                 self.fsm.start(time.time())
                 with self._frames_lock:      # descarta frames viejos (ver _start)
                     self._frames.clear()
-                # Con grabacion activada, depurar sin sesion tambien se graba (asi se
-                # puede reproducir offline una prueba hecha solo con el overlay).
-                if self.recorder is not None and not self.recorder.active:
-                    self.recorder.start(f"debug_{int(time.time())}", self.cfg, self.roles)
+            # Nota: el modo debug NO graba. Solo se graban las SESIONES: el overlay suele
+            # dejarse encendido un rato largo (ajustar el tablero, comprobar la deteccion) y
+            # eso llenaba el disco con grabaciones que nunca se reproducen (~1.5 MB/s).
             if self._worker is None or not self._worker.is_alive():
                 self._worker = threading.Thread(target=self._worker_loop, daemon=True)
                 self._worker.start()
-        elif self.recorder is not None and self.recorder.active and not self.active:
-            self.recorder.stop()        # se apago el debug y no hay sesion -> cerrar grabacion
         logger.info(f"Overlay de depuracion: {'ON' if self.debug else 'OFF'}")
 
     def annotate(self, channel: str, frame):

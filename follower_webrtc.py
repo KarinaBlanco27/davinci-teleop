@@ -484,9 +484,9 @@ def main():
     )
     parser.add_argument(
         "--record", action="store_true",
-        help="Graba cada sesion (frames procesados + telemetria) en --record_dir para "
-             "poder reproducirla offline con 'python -m vision.replay <carpeta>'. Tambien "
-             "graba las pruebas hechas solo con el overlay de debug.",
+        help="Graba cada SESION de evaluacion (frames procesados + telemetria) en "
+             "--record_dir para poder reproducirla offline con "
+             "'python -m vision.replay <carpeta>'. El modo debug no se graba.",
     )
     parser.add_argument("--record_dir", default="recordings",
                         help="carpeta raiz de las grabaciones (def: recordings)")

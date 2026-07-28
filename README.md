@@ -222,7 +222,7 @@ telemetria, con timestamps. Despues se puede **reproducir la sesion offline** y 
 efecto de cualquier cambio sobre los MISMOS datos, en segundos y sin los robots:
 
 ```powershell
-# grabar (tambien graba las pruebas hechas solo con el overlay de debug)
+# grabar (solo las SESIONES de evaluacion; el modo debug no se graba)
 python follower_webrtc.py --arm ... --lan --record
 
 # reproducir la sesion tal cual se grabo (compara contra el resultado en vivo)
