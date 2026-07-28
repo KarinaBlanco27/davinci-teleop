@@ -357,9 +357,11 @@ class MetricsEngine:
             "transfers": self.fsm.transfers,
             "validTransfers": self.fsm.valid_transfers,
             "handoffs": self.fsm.handoffs,
-            # Auto-fin: cuando se completan las n_rings transferencias validas, el
-            # navegador cierra la sesion (dispara el flujo normal de finish -> metricas).
-            "done": self.fsm.valid_transfers >= n_rings,
+            # Auto-fin: cuando los n_rings aros ya estan colocados. Cuenta las COLOCACIONES,
+            # no solo las validas: la tarea fisica termina igual aunque alguna se haya hecho
+            # sin handoff — esos fallos de tecnica bajan el score, no dejan la sesion colgada
+            # esperando una transferencia que ya no va a ocurrir.
+            "done": self.fsm.transfers >= n_rings,
         }
 
     # ------------------------------------------------- overlay de depuracion

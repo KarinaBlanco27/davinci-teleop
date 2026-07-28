@@ -84,7 +84,8 @@
       // Auto-fin: el esclavo avisa que se completaron las 6 transferencias validas.
       // Dispara el mismo flujo que el boton Finish (broadcast stop -> metricas finales).
       if (d.done) {
-        App.toast("6/6 transferencias completadas — cerrando sesion.", "ok");
+        const v = d.validTransfers, n = d.transfers;
+        App.toast(`All ${n} rings placed (${v} with handoff) — closing session.`, "ok");
         api.finish("completed");
       }
     });
