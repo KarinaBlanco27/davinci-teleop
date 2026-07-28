@@ -72,6 +72,9 @@ class PegTransferKinematic:
         self._drop_grasps = 0            # agarres que habia al contarla (para saber si se recogio)
         self._origin_side = None         # -1 izq / +1 der: lado donde empiezan los aros
         self.events = []
+        # Una entrada por colocacion, con su instante ABSOLUTO: permite cortar las
+        # trayectorias por transferencia y sacar metricas de cada aro (ver engine._per_transfer)
+        self.placements = []
         self._t0 = None
         self._init_until = None
         # estado de grippers
@@ -307,6 +310,11 @@ class PegTransferKinematic:
                         self.regrasps += extra
                         self.errors += extra
                         self._log(t, f"reagarres_{extra}")
+                    self.placements.append({
+                        "t": t, "peg": i, "bimanual": bool(bimanual),
+                        "grasps": self._grasps_seg, "drops": self._drops_seg,
+                        "regrasps": extra,
+                    })
                     self._grasps_seg = self._drops_seg = 0
                     # Nueva transferencia: se reinicia que brazos han agarrado. OJO: NO se
                     # reinicia _seen_open. La colocacion se confirma con retraso (anti-rebote

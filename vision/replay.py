@@ -305,6 +305,21 @@ def main():
         print(f"  validas {om.get('validTransfers')} -> {m.get('validTransfers')}    "
               f"score {os_.get('total')} -> {s.get('total')}")
 
+    per = m.get("perTransfer") or []
+    if per:
+        print("\nPOR TRANSFERENCIA")
+        print(f"  {'#':>2} {'poste':>5} {'seg':>6} {'camino':>7} {'econ':>5} {'suav':>5} "
+              f"{'agarres':>7}  fallos")
+        for r in per:
+            fallos = " ".join(filter(None, [
+                "" if r["bimanual"] else "SIN_HANDOFF",
+                f"{r['drops']}caida" if r["drops"] else "",
+                f"{r['regrasps']}reagarre" if r["regrasps"] else ""])) or "-"
+            f = lambda v, d=1: "--" if v is None else f"{v:.{d}f}"
+            print(f"  {r['n']:>2} {r['peg']:>5} {r['durationSec']:>6.1f} "
+                  f"{f(r['pathLength'], 2):>7} {f(r['economyOfMotion']):>5} "
+                  f"{f(r['smoothness']):>5} {r['grasps']:>7}  {fallos}")
+
     if args.stats:
         print_gripper_stats(_load_jsonl(rec_dir / "telemetry.jsonl"), cfg)
         if cfg.get("grasp_source") == "wrist":

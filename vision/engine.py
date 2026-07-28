@@ -307,6 +307,44 @@ class MetricsEngine:
                 self.fsm.tick(t, self.tracker, self._arms_state(), self._last_z)
 
     # ------------------------------------------------------------- metricas
+    def _per_transfer(self, arms: dict) -> list:
+        """Metricas de CADA transferencia por separado, cortando las trayectorias por los
+        instantes de colocacion. Un promedio de sesion esconde donde estuvo el problema:
+        esto responde 'la transferencia 4 fue la floja', que es lo util para enseñar.
+
+        Cada tramo va desde la colocacion anterior (o el inicio) hasta la colocacion: incluye
+        alcanzar el aro, agarrarlo, llevarlo, el handoff y colocarlo."""
+        out = []
+        t_prev = self._t0
+        for n, pl in enumerate(getattr(self.fsm, "placements", []), 1):
+            t_end = pl["t"]
+            econ, smooth, path = [], [], 0.0
+            for T, P in arms.values():
+                m = (T >= t_prev) & (T <= t_end)
+                if int(np.count_nonzero(m)) < 10:
+                    continue
+                Ts, Ps = T[m], P[m]
+                path += path_length(Ps)
+                e, s = economy_of_motion(Ts, Ps), smoothness_score(Ts, Ps)
+                if e is not None:
+                    econ.append(e)
+                if s is not None:
+                    smooth.append(s)
+            out.append({
+                "n": n,
+                "peg": pl["peg"],
+                "durationSec": round(t_end - t_prev, 1),
+                "pathLength": round(path, 2),
+                "economyOfMotion": round(sum(econ) / len(econ), 1) if econ else None,
+                "smoothness": round(sum(smooth) / len(smooth), 1) if smooth else None,
+                "bimanual": pl["bimanual"],
+                "grasps": pl["grasps"],
+                "drops": pl["drops"],
+                "regrasps": pl["regrasps"],
+            })
+            t_prev = t_end
+        return out
+
     def _compute_final(self, now: float | None = None) -> dict:
         elapsed = (now or time.time()) - self._t0 if self._t0 else 0.0
         arms = {}
@@ -357,6 +395,7 @@ class MetricsEngine:
             "drops": self.fsm.drops,
             "regrasps": self.fsm.regrasps,
             "errors": self.fsm.errors,
+            "perTransfer": self._per_transfer(arms),
         }
 
     def live_snapshot(self) -> dict | None:
