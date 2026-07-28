@@ -96,6 +96,11 @@ class PegTransferKinematic:
         right = sum(1 for i, occ in enumerate(self.occupied) if occ and self.pegs[i][0] >= self.mid_x)
         return left, right
 
+    @property
+    def origin_label(self) -> str:
+        """Lado donde arrancaron los aros ('' si aun no se ha determinado)."""
+        return {None: "", 0: "?", -1: "IZQ", 1: "DER"}[self._origin_side]
+
     def _log(self, t, label):
         self.events.append({"t": round(t - (self._t0 or t), 2), "label": label})
 
@@ -227,6 +232,8 @@ class PegTransferKinematic:
                 # 0 = indeterminado (empate: p.ej. el tablero arranca vacio). En ese caso la
                 # restriccion no se aplica, en vez de adivinar un lado.
                 self._origin_side = 0 if left == right else (-1 if left > right else 1)
+                lado = {(-1): "IZQUIERDA", 0: "INDETERMINADO", 1: "DERECHA"}[self._origin_side]
+                self._log(t, f"origen_{lado.lower()}_({left}izq/{right}der)")
             self._check_drop(t, resting, holding)
         occupancy = [False] * len(self.pegs)
         for i, d in resting:

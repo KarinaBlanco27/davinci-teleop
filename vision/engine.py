@@ -527,11 +527,15 @@ class MetricsEngine:
             grasp_line = f"agarre por MOTOR: {mtxt('left')} {mtxt('right')}{sin_cal}"
         else:
             grasp_line = f"grip {gtxt('left')} {gtxt('right')}  (cerrado {rule})"
+        # Marca el lado de ORIGEN (donde arrancaron los aros): colocar ahi no cuenta.
+        org = getattr(self.fsm, "origin_label", "")
+        li = f"{lc}{'(orig)' if org == 'IZQ' else ''}"
+        ri = f"{rc}{'(orig)' if org == 'DER' else ''}"
         lines = [
-            f"[{calib}]  aros IZQ={lc} DER={rc}   COLOC={self.fsm.transfers} "
+            f"[{calib}]  aros IZQ={li} DER={ri}   COLOC={self.fsm.transfers} "
             f"(validas={self.fsm.valid_transfers} sin_handoff={self.fsm.no_handoff})",
-            f"handoffs={self.fsm.handoffs}  agarres={self.fsm.grasps}  "
-            f"caidas={self.fsm.drops}   sesion={'SI' if self.active else 'no(debug)'}",
+            f"handoffs={self.fsm.handoffs}  agarres={self.fsm.grasps}  caidas={self.fsm.drops} "
+            f"reagarres={self.fsm.regrasps}   sesion={'SI' if self.active else 'no(debug)'}",
             grasp_line,
         ]
         # Franja oscura de fondo + texto de UNA sola pasada (antialias). Antes se
