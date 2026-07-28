@@ -95,12 +95,13 @@ DEFAULTS = {
     # arranca SIN --gripper_sensors no llega la corriente y degrada solo a posicion.
     "grasp_source": "motor",
 
-    # Umbrales de grasp_source="motor". Medido en este hardware (overlay 'cur='):
-    #   izquierdo  abierta=0   cerrada al vacio=4    cerrada con aro=280
-    #   derecho    abierta=13  cerrada al vacio=13   cerrada con aro=214
-    # Vacio nunca pasa de 13 y sujetando nunca baja de 214: 120 deja margen por ambos lados
-    # (9x sobre el ruido, 1.8x bajo el agarre mas flojo). Recalibra si cambias aros o pinza.
-    "grasp_min_current": 120.0,
+    # Umbral de corriente de grasp_source="motor". Calibrado sobre sesiones reales:
+    #   ruido (pinza abierta o cerrada al vacio): <= 15
+    #   agarre apretando fuerte: 214-332   ·   agarre SUAVE durante la tarea: ~95-151
+    # 120 se quedaba corto: perdia los agarres suaves (justo los que preceden a una caida) y,
+    # sin agarre, tampoco se detectaba la caida. 80 captura todos los agarres reales y sigue
+    # 5x por encima del ruido. Verificalo con: replay --stats (agarres por umbral).
+    "grasp_min_current": 80.0,
     # Bits de alarma del registro Status (lo que enciende el LED rojo). En este hardware
     # 'st' se quedo en 0 siempre, asi que no se usa: basta la corriente. Pon 255 (cualquier
     # alarma) solo si observas que 'st' cambia al sujetar. null = no usar.
