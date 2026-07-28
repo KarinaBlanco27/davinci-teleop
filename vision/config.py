@@ -58,9 +58,13 @@ DEFAULTS = {
 
     # Deteccion de transferencias por OCUPACION DE POSTES (PegTransferKinematic)
     # Radio (cm) para considerar un aro "sobre un poste". Cada aro se asigna al poste MAS
-    # CERCANO (uno solo), asi que subirlo no provoca dobles conteos entre postes vecinos:
-    # solo permite contar aros que quedan algo descentrados respecto al poste configurado.
-    "place_radius_cm": 3.0,
+    # CERCANO (uno solo), asi que subirlo no provoca dobles conteos entre postes vecinos
+    # (la frontera entre dos postes es su punto medio): solo permite contar aros que quedan
+    # descentrados respecto al poste CONFIGURADO. Calibrado sobre una sesion real con
+    # --sweep: con 2.5-3.0 se perdian colocaciones (5/6 validas) y con 3.5 salen 6/6.
+    # Que haga falta tanto margen indica que las posiciones de board.pegs no coinciden del
+    # todo con el tablero fisico; recalibrarlas con pick_pegs permitiria bajarlo.
+    "place_radius_cm": 3.5,
     "seat_max_speed_cm_s": 2.0,    # un aro "asentado" en el poste va casi quieto
     "seat_debounce_s": 0.4,        # anti-rebote para OCUPAR un poste (rapido)
     "vacate_debounce_s": 2.0,      # anti-rebote para VACIAR (lento): tolera que el brazo
