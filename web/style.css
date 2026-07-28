@@ -284,6 +284,7 @@ th:first-child, td:first-child { text-align: left; color: var(--text-dim); }
 
 .session-grid { display: grid; grid-template-columns: 1fr 320px; gap: 16px; }
 .cam-slots { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.cam-slots.single { grid-template-columns: 1fr; }   /* una sola camara: a todo el ancho */
 .cam-slot { display: flex; flex-direction: column; gap: 6px; }
 .cam-ph {
   aspect-ratio: 4 / 3; border: 1.5px dashed var(--border-strong); border-radius: var(--r-lg);

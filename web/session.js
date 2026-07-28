@@ -179,9 +179,10 @@
     const s = api.get();
     const task = App.taskById(s.task);
 
-    const cams = h("div", { class: "cam-slots" },
-      camSlot("left", "Camera 1 · Left"),
-      camSlot("right", "Camera 2 · Right"));
+    // Vista cenital: es la camara con la que se evalua (cuenta aros y postes), asi que es
+    // la util durante la sesion — y con el overlay de debug se ve lo que detecta el sistema.
+    const cams = h("div", { class: "cam-slots single" },
+      camSlot("general1", "Top view · evaluation camera"));
 
     const metrics = h("div", { class: "metrics-live" },
       h("div", { class: "metric" },
