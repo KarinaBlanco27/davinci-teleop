@@ -69,6 +69,7 @@ class PegTransferKinematic:
         self.errors = 0                  # errores totales (caidas + colocar sin handoff)
         self._drop_since = None          # instante en que se vio el aro suelto
         self._drop_open = False          # caida actual ya contada (se rearma al recogerlo)
+        self._drop_grasps = 0            # agarres que habia al contarla (para saber si se recogio)
         self._origin_side = None         # -1 izq / +1 der: lado donde empiezan los aros
         self.events = []
         self._t0 = None
@@ -177,20 +178,25 @@ class PegTransferKinematic:
     def _check_drop(self, t: float, resting, holding: bool):
         """Aro CAIDO: en reposo sobre el tablero pero fuera de todo poste, sin ninguna pinza
         sujetando. Es un error de la tarea (en peg transfer una caida penaliza), y el aro se
-        puede recoger y seguir. Se cuenta UNA vez por caida: el contador se rearma cuando ya
-        no queda ningun aro suelto (es decir, cuando lo recogen o lo colocan)."""
+        puede recoger y seguir."""
+        # Rearmado: solo tras un agarre NUEVO, o sea cuando el aro se recoge de verdad. Antes
+        # bastaba con dejar de ver el aro suelto un instante, y al acercar el brazo para
+        # recogerlo se tapaba: la MISMA caida se contaba dos veces.
+        if self._drop_open and self.grasps > self._drop_grasps:
+            self._drop_open = False
+            self._drop_since = None
         # Solo tras el primer agarre: asi un aro mal puesto ANTES de empezar no cuenta como
         # caida, y no depende de que el tablero este perfecto al arrancar.
         loose = (not holding and self.grasps > 0
                  and any(d > self.place_r for _i, d in resting))
         if not loose:
             self._drop_since = None
-            self._drop_open = False        # rearmado: listo para detectar la siguiente caida
             return
         if self._drop_since is None:
             self._drop_since = t
         elif not self._drop_open and t - self._drop_since >= self.drop_debounce_s:
             self._drop_open = True
+            self._drop_grasps = self.grasps     # la siguiente caida exige recoger antes
             self.drops += 1
             self._drops_seg += 1
             self.errors += 1
