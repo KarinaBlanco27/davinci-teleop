@@ -18,33 +18,34 @@
   App.bus.on("view", () => App.mountIcons());
   App.bus.on("sessions", () => App.mountIcons());
 
-  // Titulo del navegador reactivo a la sesion (● Grabando)
+  // Browser title reflects the session state (● Recording)
   App.setTitle(false);
   App.bus.on("session-state", (st) => App.setTitle(st === "active"));
 
-  // Barra global: conexion
+  // Connection controls
   $("btnConnect").addEventListener("click", App.teleop.connectAll);
   $("btnDisconnect").addEventListener("click", App.teleop.disconnectAll);
   $("btnEstop").addEventListener("click", () => App.safety.toggleEstop());
 
-  // Indicador de RTT (peor brazo) y estado del boton de paro
-  App.bus.on("safety", (s) => {
-    const badge = $("rttBadge");
-    if (badge) {
-      const rtts = Object.values(s.rtt);
-      const worstMs = rtts.length ? Math.max(...rtts) : null;
-      badge.textContent = "RTT " + (worstMs != null ? worstMs + " ms" : "—");
-      // Neutro mientras no haya conexion; solo alerta con enlace activo
-      const cls = App.status.connection !== "connected" ? "muted"
-        : s.worst === "danger" ? "danger" : s.worst === "warn" ? "warn" : "ok";
-      badge.className = "badge " + cls;
-    }
-  });
-  App.bus.on("estop", (on) => {
-    const b = $("btnEstop");
-    if (b) { b.classList.toggle("active", on); b.textContent = on ? "▶ REANUDAR" : "⛔ PARO"; }
+  // Command output toggle (was a checkbox; now a stateful button in the operate bar)
+  const sendBtn = $("btnSendCmds");
+  sendBtn.addEventListener("click", () => App.teleop.setSending(!App.teleop.sending));
+  App.bus.on("sending", (on) => {
+    sendBtn.setAttribute("aria-pressed", String(on));
+    sendBtn.querySelector(".dot").style.background = on ? "#4ec9c0" : "#66737a";
+    $("sendCmdsLabel").textContent = on ? "Sending commands" : "Commands paused";
   });
 
-  // Estado inicial de indicadores
+  // Latency rail redraws on every new sample
+  App.bus.on("safety", () => App.status.render());
+
+  App.bus.on("estop", (on) => {
+    const b = $("btnEstop");
+    if (!b) return;
+    b.classList.toggle("engaged", on);
+    b.querySelector("strong").textContent = on ? "RESUME" : "E-STOP";
+    b.querySelector("span").textContent = on ? "COMMAND OUTPUT HALTED" : "HALT COMMAND OUTPUT";
+  });
+
   App.status.render();
 })();

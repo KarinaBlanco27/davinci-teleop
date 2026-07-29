@@ -3,101 +3,126 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>da Vinci Sim — SO-101 Teleoperation Console</title>
-  <meta name="theme-color" content="#0b0e14" />
-  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%232f81f7'/%3E%3Cg fill='none' stroke='white' stroke-width='2.4' stroke-linecap='round'%3E%3Ccircle cx='16' cy='16' r='7'/%3E%3Cpath d='M16 9v14M9 16h14'/%3E%3C/g%3E%3C/svg%3E" />
+  <title>da Vinci Sim Console — Surgical Skills Assessment</title>
+  <meta name="theme-color" content="#0c0f11" />
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='6' fill='%230c0f11'/%3E%3Crect x='11' y='11' width='10' height='10' rx='2' fill='%234ec9c0'/%3E%3C/svg%3E" />
+  <!-- Falls back to Segoe UI / system-ui if the console runs without internet access. -->
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@400;500;600;700&family=IBM+Plex+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="style.css" />
-  <!-- A-Frame para el modo Oculus (WebXR). Solo se activa al entrar a modo VR. -->
+  <!-- A-Frame powers Oculus Mode (WebXR). Only used when VR mode is entered. -->
   <script src="https://aframe.io/releases/1.6.0/aframe.min.js"></script>
 </head>
 <body>
-  <!-- ══ Barra superior global ══ -->
+  <!-- ══ Global app bar ══ -->
   <header class="appbar">
     <div class="brand">
-      <span class="brand-mark" aria-hidden="true">
-        <svg viewBox="0 0 32 32"><rect width="32" height="32" rx="7" fill="#2f81f7"/>
-          <g fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round">
-            <circle cx="16" cy="16" r="7"/><path d="M16 9v14M9 16h14"/></g></svg>
+      <span class="brand-mark" aria-hidden="true"></span>
+      <span class="brand-text">
+        <strong>da Vinci Sim Console</strong>
+        <small>SURGICAL SKILLS ASSESSMENT</small>
       </span>
-      <div class="brand-text">
-        <strong>da Vinci Sim</strong>
-        <small>SO-101 Teleoperation</small>
-      </div>
     </div>
 
     <nav class="tabs" id="mainTabs">
-      <button class="tab active" data-view="operate"><span data-icon="monitor"></span>Operate</button>
-      <button class="tab" data-view="evaluate"><span data-icon="target"></span>Evaluation</button>
-      <button class="tab" data-view="history"><span data-icon="clock"></span>History</button>
+      <button class="tab active" data-view="operate">Operate</button>
+      <button class="tab" data-view="evaluate">Evaluation</button>
+      <button class="tab" data-view="history">History</button>
     </nav>
 
     <div class="appbar-status">
-      <div class="conn-chips" id="connChips"></div>
-      <span class="badge muted" id="rttBadge" title="Worst-arm latency"><span data-icon="activity"></span>RTT —</span>
       <span class="badge muted" id="sessionBadge">Idle</span>
-      <button id="btnEstop" class="btn btn-estop" title="Emergency stop (Space)"><span data-icon="stop"></span>STOP</button>
-      <button id="btnOculus" class="btn btn-vr" title="Enter Oculus Mode"><span data-icon="vr"></span>Oculus</button>
-      <button id="btnConnect" class="btn btn-primary"><span data-icon="link"></span>Connect</button>
-      <button id="btnDisconnect" class="btn btn-ghost" disabled><span data-icon="power"></span>Disconnect</button>
+      <button id="btnOculus" class="btn btn-vr" title="Enter Oculus Mode">Oculus</button>
     </div>
   </header>
 
   <main class="views">
-    <!-- ══ Vista: OPERAR (teleoperación) ══ -->
+    <!-- ══ OPERATE ══ -->
     <section class="view active" id="view-operate">
       <div class="operate-layout">
-        <section class="video-panel">
-          <div id="videoGrid" class="video-grid"></div>
-        </section>
-
-        <aside class="side-panel">
-          <div class="side-head">
-            <h3>Controls</h3>
-            <label class="switch">
-              <input type="checkbox" id="chkSendCmds" checked />
-              <span>Send commands</span>
-            </label>
+        <div class="operate-main">
+          <div class="operate-bar">
+            <button id="btnConnect" class="btn btn-primary">Connect</button>
+            <button id="btnDisconnect" class="btn" disabled>Disconnect</button>
+            <button id="btnSendCmds" class="btn" aria-pressed="true">
+              <span class="dot" style="width:8px;height:8px;border-radius:50%;background:#4ec9c0"></span>
+              <span id="sendCmdsLabel">Sending commands</span>
+            </button>
+            <span class="spacer"></span>
+            <span class="mono">TELEOPERATION · LEADER → FOLLOWER</span>
           </div>
-          <div class="side-sub">Master readout: <span id="posState">—</span></div>
 
-          <!-- Diagnostics are collapsed by default: they are for troubleshooting, not for
-               operating, and the raw numbers crowd out the view while teleoperating. -->
+          <!-- Top camera (the one scoring runs on) then the two wrist cameras -->
+          <div id="videoPrimary"></div>
+          <div id="videoWrists" class="wrist-grid"></div>
+
           <details class="diag">
-            <summary>Joint telemetry</summary>
-            <div id="telemetryArms"></div>
+            <summary>
+              <strong>Diagnostics</strong>
+              <span class="mono">joint telemetry · connection log</span>
+            </summary>
+            <div class="diag-body">
+              <div id="telemetryArms"></div>
+              <div id="log" class="log"></div>
+            </div>
           </details>
-          <details class="diag">
-            <summary>Connection log</summary>
-            <div id="log" class="log"></div>
-          </details>
+        </div>
+
+        <!-- Safety rail: never buried, never ambiguous -->
+        <aside class="safety-rail">
+          <div class="rail-block">
+            <span class="eyebrow">Safety</span>
+            <button id="btnEstop" class="btn-estop" title="Emergency stop (Space)">
+              <strong>E-STOP</strong>
+              <span>HALT COMMAND OUTPUT</span>
+            </button>
+          </div>
+
+          <div class="rail-block">
+            <span class="eyebrow">Links</span>
+            <div class="arm-rows" id="connChips"></div>
+          </div>
+
+          <div class="rail-block">
+            <span class="eyebrow">Round-trip latency</span>
+            <div class="rtt-card">
+              <div class="rtt-value" id="rttValue"><strong>—</strong><span>ms</span></div>
+              <div class="rtt-bars" id="rttBars"></div>
+              <div class="rtt-foot"><span>-30s</span><span id="rttThreshold">warn 180 ms</span></div>
+            </div>
+          </div>
+
+          <div class="rail-foot">
+            <div>MASTER READOUT · <span id="posState">—</span></div>
+            <div>TASK · PEG TRANSFER · 6 RINGS</div>
+          </div>
         </aside>
       </div>
     </section>
 
-    <!-- ══ Vista: EVALUACIÓN (la genera session.js) ══ -->
+    <!-- ══ EVALUATION (built by session.js) ══ -->
     <section class="view" id="view-evaluate"></section>
 
-    <!-- ══ Vista: HISTORIAL (la genera history.js) ══ -->
+    <!-- ══ HISTORY (built by history.js) ══ -->
     <section class="view" id="view-history"></section>
   </main>
 
-  <!-- ══ Overlay Modo Oculus (WebXR / A-Frame) ══ -->
+  <!-- ══ Oculus Mode overlay (WebXR / A-Frame) ══ -->
   <div id="oculusOverlay" class="oculus-overlay hidden">
     <div id="oculusScene"></div>
     <div class="oculus-toolbar">
       <button id="btnExitOculus" class="oc-btn oc-exit">✕ Exit</button>
       <button id="btnResetPanels" class="oc-btn">⟲ Rearrange panels</button>
       <span class="oculus-hint">
-        In the headset press <b>«Enter VR»</b>. <b>With your hands</b> (no controllers): point and
-        <b>pinch</b> (index+thumb) to select or grab a panel; move your hand to reposition it,
-        extend/retract your arm to push/pull it, and pinch with <b>both hands</b> to scale it.
-        With controllers: <b>trigger</b> grabs · <b>stick</b> pull/scale · <b>X/A</b> rearranges.
-        On desktop: drag with the mouse.
+        In the headset press <b>«Enter VR»</b>. <b>With your hands</b>: point and <b>pinch</b> to
+        select or grab a panel, move your hand to reposition it, extend/retract your arm to
+        push/pull it, and pinch with <b>both hands</b> to scale. With controllers:
+        <b>trigger</b> grabs · <b>stick</b> pull/scale · <b>X/A</b> rearranges.
       </span>
     </div>
   </div>
 
-  <!-- Notifications container -->
   <div id="toast" class="toast"></div>
 
   <script src="core.js"></script>

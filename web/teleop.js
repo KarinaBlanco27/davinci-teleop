@@ -25,25 +25,31 @@
     el.scrollTop = el.scrollHeight;
   }
 
-  // --- Construir paneles de video + telemetria dentro de la vista Operar ---
+  // --- Build the video panels + telemetry inside the Operate view ---
+  // Layout follows the console design: the TOP camera (what the scoring runs on) gets the
+  // large frame, the two wrist cameras sit below it side by side.
   function buildUI() {
-    const grid = $("videoGrid");
+    const primary = $("videoPrimary");
+    const wrists = $("videoWrists");
     const tel = $("telemetryArms");
 
     for (const name of ALL) {
       const robot = hasRobot(name);
-      const wrap = App.h("div", { class: robot ? "video-wrap" : "video-wrap view-only", id: `wrap-${name}` });
+      const wrap = App.h("div", {
+        class: "video-wrap" + (robot ? "" : " primary"), id: `wrap-${name}`,
+      });
       wrap.innerHTML = `
-        <div class="arm-label">${App.label(name)}</div>
+        <div class="video-ph" id="overlay-${name}">${App.label(name).toUpperCase()} · NO SIGNAL</div>
         <video id="video-${name}" autoplay playsinline muted></video>
-        <div class="video-overlay" id="overlay-${name}">Waiting for video…</div>
-        <div class="hud">
-          <div class="hud-item"><span>RTT</span><b id="rtt-${name}">— ms</b></div>
-          <div class="hud-item"><span>Video</span><b id="fps-${name}">— fps</b></div>
-          <div class="hud-item"><span>State</span><b id="state-${name}">—</b></div>
+        <div class="cam-tag" id="tag-${name}">
+          <span class="dot"></span><span id="state-${name}">IDLE</span>
         </div>
-        <button class="btn-fullscreen" data-arm="${name}" title="Fullscreen">⛶</button>`;
-      grid.appendChild(wrap);
+        <div class="cam-meta"><span id="fps-${name}">— fps</span></div>
+        <button class="btn-fullscreen" data-arm="${name}" title="Fullscreen"
+                style="position:absolute;right:10px;bottom:10px;z-index:2;padding:4px 8px;
+                       background:rgba(8,11,12,.82);border:1px solid rgba(255,255,255,.1);
+                       border-radius:3px;color:#8b9599;cursor:pointer;font-size:11px">⛶</button>`;
+      (robot ? wrists : primary).appendChild(wrap);
 
       // Al conocer el tamaño real del video, avisar (para el aspecto del panel VR)
       const vid = wrap.querySelector(`#video-${name}`);
@@ -54,18 +60,23 @@
       });
 
       if (robot) {
-        const block = App.h("div", { class: "tel-arm" });
+        const block = App.h("div", {});
         block.innerHTML = `
-          <h3>${App.label(name)}</h3>
-          <table>
-            <thead><tr><th>Motor</th><th>Master</th><th>Slave</th><th>Δ</th></tr></thead>
+          <div class="eyebrow" style="margin-bottom:6px">${App.label(name)}</div>
+          <table class="tel-table">
+            <thead><tr>
+              <th>JOINT</th><th class="num">LEAD °</th><th class="num">FOLL °</th><th class="num">ERR</th>
+            </tr></thead>
             <tbody id="tbody-${name}"></tbody>
           </table>`;
         tel.appendChild(block);
         const tb = block.querySelector(`#tbody-${name}`);
         for (const m of MOTORS) {
           const tr = App.h("tr", {});
-          tr.innerHTML = `<td>${m}</td><td id="m-${name}-${m}">—</td><td id="f-${name}-${m}">—</td><td id="d-${name}-${m}">—</td>`;
+          tr.innerHTML = `<td class="name">${m}</td>` +
+            `<td class="num" id="m-${name}-${m}">—</td>` +
+            `<td class="num" id="f-${name}-${m}">—</td>` +
+            `<td class="num" id="d-${name}-${m}">—</td>`;
           tb.appendChild(tr);
         }
       }
@@ -85,7 +96,9 @@
 
   function setState(name, text, cls) {
     const el = $(`state-${name}`);
-    if (el) { el.textContent = text; el.className = cls || ""; }
+    if (el) el.textContent = String(text).toUpperCase();
+    const tag = $(`tag-${name}`);          // the status dot lives on the camera tag
+    if (tag) tag.className = "cam-tag " + (cls || "");
     let sem = "connecting";
     if (cls === "ok") sem = "connected";
     else if (cls === "danger") sem = "failed";
@@ -180,7 +193,7 @@
     c.pc.ontrack = (ev) => {
       const vid = $(`video-${name}`);
       vid.srcObject = ev.streams[0];
-      $(`overlay-${name}`).classList.add("hidden");
+      $(`overlay-${name}`).style.display = "none";
       log(`[${name}] video received from slave.`, "ok");
       monitorStats(name);
     };
@@ -196,8 +209,7 @@
       const msg = JSON.parse(ev.data);
       if (msg.type === "pong") {
         const rtt = Math.round(performance.now() - msg.t);
-        $(`rtt-${name}`).textContent = rtt + " ms";
-        if (hasRobot(name)) App.safety.setRtt(name, rtt);
+        if (hasRobot(name)) App.safety.setRtt(name, rtt);   // shown in the safety rail
       } else if (msg.type === "telemetry") {
         c.followerPos = msg.data;
         if (hasRobot(name)) App.safety.seen(name);
@@ -249,9 +261,7 @@
     };`;
 
   function tickCommands() {
-    const chk = $("chkSendCmds");
-    const enabled = (!chk || chk.checked) && !App.safety.estop;
-    if (!enabled) return;
+    if (!App.teleop.sending || App.safety.estop) return;
     for (const arm of ARMS) {
       const c = conns[arm];
       if (c.controlDc && c.controlDc.readyState === "open" && Object.keys(c.leaderPos).length) {
@@ -298,13 +308,10 @@
   function setOverlay(name, mode) {
     const ov = $(`overlay-${name}`);
     if (!ov) return;
-    if (mode === "connecting") {
-      ov.classList.remove("hidden");
-      ov.innerHTML = `<div class="spinner"></div><span>Connecting…</span>`;
-    } else if (mode === "waiting") {
-      ov.classList.remove("hidden");
-      ov.innerHTML = "Waiting for video…";
-    }
+    ov.style.display = "";
+    ov.textContent = mode === "connecting"
+      ? `${App.label(name).toUpperCase()} · CONNECTING…`
+      : `${App.label(name).toUpperCase()} · NO SIGNAL`;
   }
 
   function connectAll() {
@@ -361,8 +368,15 @@
   };
 
   App.teleop = {
+    sending: true,              // command output enabled (independent of the E-STOP)
+    setSending(on) {
+      this.sending = !!on;
+      App.bus.emit("sending", this.sending);
+      log(`Command output ${this.sending ? "enabled" : "paused"}.`, this.sending ? "ok" : "warn");
+    },
     init() {
       buildUI();
+      App.bus.emit("sending", this.sending);
       log(`Console ready (${ARMS.length} arms: ${ARMS.join(", ")}).`);
     },
     connectAll,

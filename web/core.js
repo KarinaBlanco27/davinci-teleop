@@ -161,19 +161,46 @@ App.safety = {
   toggleEstop() { this.setEstop(!this.estop); },
 };
 
+/** One row per link in the safety rail: state dot, name, state text and its latency. */
 function renderChips() {
   const host = $("connChips");
   if (!host) return;
   host.innerHTML = "";
   for (const name of ALL) {
     const st = App.status.arms[name] || "idle";
-    const cls =
-      st === "connected" ? "ok" : st === "failed" ? "danger" : st === "idle" ? "" : "warn";
+    const cls = st === "connected" ? "ok" : st === "failed" ? "danger" : st === "idle" ? "" : "warn";
+    const rtt = App.safety.rtt[name];
     host.append(
-      h("span", { class: "chip " + cls, title: `${App.label(name)}: ${st}` },
+      h("div", { class: "arm-row " + cls, title: `${App.label(name)}: ${st}` },
         h("i", { class: "dot" }),
-        App.shortLabel(name))
-    );
+        h("div", { class: "col" },
+          h("span", { class: "name" }, App.label(name)),
+          h("span", { class: "state" }, st.toUpperCase())),
+        h("span", { class: "rtt" }, hasRobot(name) && rtt != null ? rtt + " ms" : "—")));
+  }
+}
+
+/** Worst-arm latency: big number + a rolling sparkline of the last samples. */
+const RTT_HISTORY = [];
+function renderRtt() {
+  const host = $("rttValue"), bars = $("rttBars");
+  if (!host || !bars) return;
+  const vals = ARMS.map((a) => App.safety.rtt[a]).filter((v) => v != null);
+  const worst = vals.length ? Math.max(...vals) : null;
+  const lvl = worst == null ? "" : worst >= App.SAFETY.rttDangerMs ? "danger"
+    : worst >= App.SAFETY.rttWarnMs ? "warn" : "";
+  host.className = "rtt-value " + lvl;
+  host.firstChild.textContent = worst == null ? "—" : worst;
+
+  if (worst != null) {
+    RTT_HISTORY.push(worst);
+    if (RTT_HISTORY.length > 30) RTT_HISTORY.shift();
+  }
+  const top = Math.max(App.SAFETY.rttDangerMs, ...RTT_HISTORY, 1);
+  bars.innerHTML = "";
+  for (const v of RTT_HISTORY) {
+    const c = v >= App.SAFETY.rttDangerMs ? "danger" : v >= App.SAFETY.rttWarnMs ? "warn" : "";
+    bars.append(h("i", { class: c, style: `height:${Math.max(4, (v / top) * 100)}%` }));
   }
 }
 
@@ -190,9 +217,11 @@ function renderBadges() {
     const busy = c === "connected" || c === "connecting";
     bc.disabled = busy;
     bd.disabled = !busy;
-    // Conserva el icono; solo cambia la etiqueta de texto del boton Conectar
-    bc.lastChild.textContent = c === "connecting" ? "Connecting…" : "Connect";
+    bc.textContent = c === "connecting" ? "Connecting…" : "Connect";
   }
+  const th = $("rttThreshold");
+  if (th) th.textContent = `warn ${App.SAFETY.rttWarnMs} ms`;
+  renderRtt();
 }
 
 /* ---------------------------------------------------------------------------
@@ -315,10 +344,10 @@ App.METRICS = [
 App.metricsIn = (group) => App.METRICS.filter((m) => m.group === group);
 
 App.scoreLevel = (total) => {
-  if (total == null) return { label: "—", cls: "muted" };
-  if (total >= 80) return { label: "Advanced", cls: "ok" };
-  if (total >= 60) return { label: "Intermediate", cls: "warn" };
-  return { label: "Beginner", cls: "danger" };
+  if (total == null) return { label: "—", short: "—", cls: "muted" };
+  if (total >= 80) return { label: "Advanced", short: "ADV", cls: "ok" };
+  if (total >= 60) return { label: "Intermediate", short: "INT", cls: "warn" };
+  return { label: "Beginner", short: "BEG", cls: "danger" };
 };
 
 /* ---------------------------------------------------------------------------

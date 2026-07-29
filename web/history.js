@@ -26,54 +26,100 @@
       (filterOperator === "all" || s.operator === filterOperator));
     const operators = [...new Set(all.map((s) => s.operator).filter(Boolean))];
 
+    if (!openId && sessions.length) openId = sessions[0].id;
     root.innerHTML = "";
     root.append(
-      h("div", { class: "view-inner history-layout" },
-        h("section", { class: "history-list" },
-          h("header", { class: "view-head" },
-            h("h2", {}, "Session history"),
-            h("p", { class: "sub" }, `${sessions.length} of ${all.length} sessions`)),
-          filterBar(operators),
-          progressChart(sessions),
-          sessions.length
-            ? h("div", { class: "session-cards" }, ...sessions.map(card))
-            : h("div", { class: "empty" }, all.length
-                ? "No sessions match these filters."
-                : "No sessions yet. Run one from the Evaluation tab.")),
-        h("aside", { class: "history-detail" }, detail(openId ? App.store.get(openId) : null))));
+      h("div", { class: "history-wrap" },
+        filterBar(operators, all),
+        progressChart(sessions),
+        h("div", { class: "history-grid" },
+          h("div", { class: "card" },
+            h("div", { class: "card-head" },
+              h("h3", {}, "Sessions"),
+              h("span", { class: "mono" }, `${sessions.length} of ${all.length}`)),
+            sessions.length
+              ? h("div", { class: "session-list" }, ...sessions.map(card))
+              : h("div", { class: "empty" }, all.length
+                  ? "No sessions match these filters."
+                  : "No sessions yet. Run one from the Evaluation tab.")),
+          detail(openId ? App.store.get(openId) : null))));
   }
 
-  function filterBar(operators) {
-    const taskSel = h("select", { class: "field-sm", onChange: (e) => { filterTask = e.target.value; render(); } },
-      h("option", { value: "all" }, "All tasks"),
-      ...App.TASKS.map((t) => h("option", { value: t.id, selected: filterTask === t.id ? "" : null }, t.label)));
-    const opSel = h("select", { class: "field-sm", onChange: (e) => { filterOperator = e.target.value; render(); } },
-      h("option", { value: "all" }, "All operators"),
-      ...operators.map((o) => h("option", { value: o, selected: filterOperator === o ? "" : null }, o)));
-    return h("div", { class: "filter-bar" }, taskSel, opSel);
+  function filterBar(operators, all) {
+    const chip = (label, active, onClick, count) => h("button", {
+      class: "fchip" + (active ? " active" : ""), onClick,
+    }, label, count != null ? h("span", { class: "n" }, count) : null);
+    const kids = [h("span", { class: "eyebrow" }, "Operator"),
+      chip("All", filterOperator === "all", () => { filterOperator = "all"; openId = null; render(); }, all.length)];
+    for (const o of operators) {
+      const n = all.filter((s) => s.operator === o).length;
+      kids.push(chip(o, filterOperator === o, () => { filterOperator = o; openId = null; render(); }, n));
+    }
+    kids.push(h("span", { class: "sep" }), h("span", { class: "eyebrow" }, "Task"));
+    kids.push(chip("All", filterTask === "all", () => { filterTask = "all"; openId = null; render(); }));
+    for (const t of App.TASKS.filter((t) => t.available)) {
+      kids.push(chip(t.label, filterTask === t.id, () => { filterTask = t.id; openId = null; render(); }));
+    }
+    return h("div", { class: "filter-bar" }, ...kids);
   }
 
-  // Progress over time: score of every scored session, oldest first.
+  // Progress over time: score line + per-session error bars, as in the console design.
   function progressChart(sessions) {
     const scored = sessions.filter((s) => s.score && s.score.total != null)
       .sort((a, b) => a.createdAt - b.createdAt);
-    if (scored.length < 2) return h("div", {});
-    const W = 100, H = 40, pad = 4;
-    const xs = (i) => pad + (i * (W - 2 * pad)) / (scored.length - 1);
-    const ys = (v) => H - pad - (v / 100) * (H - 2 * pad);
-    const pts = scored.map((s, i) => `${xs(i)},${ys(s.score.total)}`).join(" ");
+    const W = 900, H = 220, BASE = 150, TOP = 20;
     const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
     svg.setAttribute("viewBox", `0 0 ${W} ${H}`);
+    svg.setAttribute("preserveAspectRatio", "none");
     svg.setAttribute("class", "progress-svg");
-    svg.innerHTML =
-      `<polyline points="${pts}" fill="none" stroke="#2f81f7" stroke-width="1.5"/>` +
-      scored.map((s, i) => `<circle cx="${xs(i)}" cy="${ys(s.score.total)}" r="1.6" fill="#2f81f7"/>`).join("");
-    const d = scored[scored.length - 1].score.total - scored[0].score.total;
+
+    let body = "";
+    for (const y of [20, 60, 100, 140]) {
+      body += `<line x1="0" y1="${y}" x2="${W}" y2="${y}" stroke="rgba(255,255,255,.06)"/>`;
+    }
+    body += `<line x1="0" y1="${BASE}" x2="${W}" y2="${BASE}" stroke="rgba(255,255,255,.1)"/>`;
+
+    if (scored.length) {
+      const n = scored.length;
+      const xs = (i) => n === 1 ? W / 2 : (i * W) / (n - 1);
+      const ys = (v) => BASE - (v / 100) * (BASE - TOP);
+      const maxErr = Math.max(1, ...scored.map((s) => (s.metrics && s.metrics.errors) || 0));
+      scored.forEach((s, i) => {                      // error bars below the baseline
+        const e = (s.metrics && s.metrics.errors) || 0;
+        if (!e) return;
+        const bh = (e / maxErr) * 52, bw = Math.min(26, W / (n * 1.8));
+        body += `<rect x="${xs(i) - bw / 2}" y="${BASE + 2}" width="${bw}" height="${bh}" fill="rgba(217,164,65,.45)"/>`;
+      });
+      if (n > 1) {
+        const pts = scored.map((s, i) => `${xs(i)},${ys(s.score.total)}`).join(" L");
+        body += `<path d="M${pts} L${W},${BASE} L0,${BASE} Z" fill="rgba(78,201,192,.1)"/>`;
+        body += `<path d="M${pts}" fill="none" stroke="#4ec9c0" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
+      }
+      scored.forEach((s, i) => {
+        body += `<circle cx="${xs(i)}" cy="${ys(s.score.total)}" r="4" fill="#4ec9c0" stroke="#121618" stroke-width="2"/>`;
+      });
+    }
+    svg.innerHTML = body;
+
+    const stats = [];
+    if (scored.length) {
+      const last = scored[scored.length - 1].score.total;
+      const best = Math.max(...scored.map((s) => s.score.total));
+      const d = last - scored[0].score.total;
+      stats.push({ k: "LATEST", v: last }, { k: "BEST", v: best },
+        { k: "SINCE 1ST", v: (d >= 0 ? "+" : "") + d, cls: d >= 0 ? "up" : "down" });
+    }
     return h("div", { class: "progress-card" },
       h("div", { class: "progress-head" },
-        h("span", {}, "Progress (score)"),
-        h("span", { class: "progress-delta" }, (d >= 0 ? "▲ +" : "▼ ") + d + " pts since 1st")),
-      svg);
+        h("h3", {}, "Progress"),
+        h("span", { class: "mono" }, `${scored.length} scored session${scored.length === 1 ? "" : "s"}`),
+        h("div", { class: "progress-stats" }, ...stats.map((s) =>
+          h("div", { class: "pstat " + (s.cls || "") },
+            h("span", { class: "k" }, s.k), h("span", { class: "v" }, s.v))))),
+      svg,
+      h("div", { class: "progress-foot" },
+        h("span", {}, "score 0–100 (line) · errors per session (bars)"),
+        h("span", {}, scored.length ? App.fmtDate(scored[0].createdAt) : "")));
   }
 
   function statusBadge(status) {
@@ -86,136 +132,181 @@
   }
 
   function card(s) {
-    const task = App.taskById(s.task);
     const lvl = App.scoreLevel(s.score && s.score.total);
     return h("button", {
-      class: "session-card" + (s.id === openId ? " active" : ""),
+      class: "session-row" + (s.id === openId ? " active" : ""),
       onClick: () => { openId = s.id; render(); },
     },
-      h("div", { class: "sc-icon" }, task ? task.icon : "🧪"),
-      h("div", { class: "sc-body" },
-        h("div", { class: "sc-top" }, h("strong", {}, s.taskLabel), statusBadge(s.status)),
-        h("div", { class: "sc-meta" },
-          h("span", {}, s.operator || "—"), h("span", {}, App.fmtDate(s.createdAt))),
-        h("div", { class: "sc-foot" },
-          h("span", {}, "⏱ " + App.fmtDur(s.durationMs)),
-          h("span", { class: "score-pill " + lvl.cls },
-            s.score && s.score.total != null ? s.score.total + " · " + lvl.label : "no score"))));
+      h("div", { class: "col" },
+        h("span", { class: "who" }, s.operator || "—"),
+        h("span", { class: "meta" }, `${App.fmtDate(s.createdAt)} · ${App.fmtDur(s.durationMs)}`)),
+      h("div", { class: "score lv-" + lvl.cls },
+        h("b", {}, s.score && s.score.total != null ? s.score.total : "—"),
+        h("i", {}, lvl.short)));
   }
 
   /* ---------------- Results panel ---------------- */
   function detail(s) {
     if (!s) {
-      return h("div", { class: "detail-empty" },
-        h("span", { class: "detail-empty-icon" }, "📋"),
-        h("p", {}, "Select a session to view its results."));
+      return h("div", { class: "detail-empty" }, "Select a session to view its results.");
     }
-    const task = App.taskById(s.task);
     const lvl = App.scoreLevel(s.score && s.score.total);
     const m = s.metrics || {};
+    const sc = s.score || {};
 
-    return h("div", { class: "detail-card" },
-      h("header", { class: "detail-head" },
-        h("div", {},
-          h("h3", {}, (task ? task.icon + " " : "") + s.taskLabel),
-          h("p", { class: "sub" }, `${s.operator || "—"} · ${App.fmtDate(s.createdAt)}`)),
-        statusBadge(s.status)),
-
-      h("div", { class: "score-hero " + lvl.cls },
-        h("div", { class: "score-num" }, s.score && s.score.total != null ? s.score.total : "—"),
-        h("div", { class: "score-cap" }, h("span", {}, "Overall score"), h("strong", {}, lvl.label))),
-
-      scoreBreakdown(s.score),
-      tips(m),
-      metricGroup("Outcome", "outcome", m),
-      metricGroup("Movement quality", "quality", m),
-      metricGroup("Errors", "errors", m),
+    return h("div", { style: "display:flex;flex-direction:column;gap:14px;min-width:0" },
+      h("div", { class: "result-card" },
+        h("div", { class: "result-head" },
+          h("span", { class: "who" }, s.operator || "—"),
+          h("span", { class: "mono" }, `${(s.taskLabel || "").toUpperCase()} · ${App.fmtDate(s.createdAt)}`),
+          h("span", { class: "code" }, statusText(s.status))),
+        h("div", { class: "result-body" },
+          scorePanel(s, sc, lvl),
+          h("div", { class: "result-right" },
+            tips(m),
+            h("div", { class: "metric-groups" },
+              metricGroup("Outcome", "outcome", m),
+              metricGroup("Movement quality", "quality", m),
+              metricGroup("Errors", "errors", m))))),
       perTransfer(m.perTransfer),
       eventList(s.events),
-
-      s.notes ? h("div", {}, h("h4", { class: "detail-sec" }, "Notes"),
-        h("p", { class: "notes-text" }, s.notes)) : null,
-
       h("div", { class: "detail-actions" },
-        h("button", { class: "btn btn-ghost", onClick: () => exportSession(s) }, "⬇ Export JSON"),
-        h("button", { class: "btn btn-ghost danger", onClick: () => removeSession(s.id) }, "Delete")));
+        h("button", { class: "btn btn-sm", onClick: () => exportSession(s) }, "Export JSON"),
+        h("button", { class: "btn btn-sm btn-ghost danger", onClick: () => removeSession(s.id) }, "Delete")));
   }
 
-  // How the final score was built, so the number is not a black box.
-  function scoreBreakdown(score) {
-    if (!score || score.quality == null) return null;
-    return h("div", { class: "score-formula" },
-      h("span", {}, h("strong", {}, score.quality), " quality"),
-      h("small", {}, "×"),
-      h("span", {}, h("strong", {}, score.completion + "%"), " completed"),
-      h("small", {}, "−"),
-      h("span", {}, h("strong", {}, score.penalty || 0), " error penalty"),
-      h("small", {}, "="),
-      h("span", { class: "sf-total" }, h("strong", {}, score.total)));
+  function statusText(st) {
+    return { completed: "COMPLETED", aborted: "ABORTED", in_progress: "IN PROGRESS" }[st] || String(st || "").toUpperCase();
+  }
+
+  /** Left panel: the score, its level, and how it was computed (never a black box). */
+  function scorePanel(s, sc, lvl) {
+    const parts = [];
+    if (sc.quality != null) {
+      parts.push({ label: "Movement quality", value: sc.quality, pct: sc.quality, color: "var(--accent)" });
+      parts.push({ label: "Task completion", value: sc.completion + "%", pct: sc.completion, color: "var(--accent)" });
+      if (sc.penalty) {
+        parts.push({ label: "Error penalty", value: "−" + sc.penalty, pct: Math.min(100, sc.penalty * 4), color: "var(--warn)" });
+      }
+    }
+    const prev = previousScore(s);
+    const delta = prev != null && sc.total != null ? sc.total - prev : null;
+
+    return h("div", { class: "score-panel" },
+      h("div", {},
+        h("span", { class: "eyebrow", style: "display:block;margin-bottom:8px" }, "Overall score"),
+        h("div", { class: "score-big lv-" + lvl.cls },
+          h("b", {}, sc.total != null ? sc.total : "—"), h("span", {}, "/100")),
+        h("div", { class: "level-pill lv-" + lvl.cls },
+          h("span", { class: "dot" }), lvl.label.toUpperCase()),
+        h("div", { class: "score-delta" }, delta == null
+          ? "First scored session for this operator"
+          : `${delta >= 0 ? "+" : ""}${delta} vs previous session`)),
+      parts.length ? h("div", { class: "rule" }) : null,
+      parts.length ? h("div", {},
+        h("span", { class: "eyebrow", style: "display:block;margin-bottom:11px" }, "How it was computed"),
+        h("div", { class: "formula" },
+          ...parts.map((p) => h("div", {},
+            h("div", { class: "row" },
+              h("span", {}, p.label),
+              h("b", { style: `color:${p.color}` }, p.value)),
+            h("div", { class: "bar" }, h("i", { style: `width:${p.pct}%;background:${p.color}` })))),
+          h("div", { class: "total" },
+            h("span", {}, "QUALITY × COMPLETION − PENALTY"),
+            h("b", { class: "lv-" + lvl.cls }, sc.total)))) : null);
+  }
+
+  /** Score of the previous session by the same operator, for the delta line. */
+  function previousScore(s) {
+    const mine = App.store.all()
+      .filter((x) => x.operator === s.operator && x.score && x.score.total != null && x.createdAt < s.createdAt)
+      .sort((a, b) => b.createdAt - a.createdAt);
+    return mine.length ? mine[0].score.total : null;
   }
 
   function metricGroup(title, group, m) {
     const rows = App.metricsIn(group).filter((x) => m[x.key] !== undefined);
     if (!rows.length) return null;
-    return h("div", {},
-      h("h4", { class: "detail-sec" }, title),
-      h("div", { class: "metrics-grid" }, ...rows.map((x) => {
+    return h("div", { class: "mgroup" },
+      h("span", { class: "eyebrow" }, title),
+      h("div", { class: "rows" }, ...rows.map((x) => {
         const v = m[x.key];
-        return h("div", { class: "metric" },
-          h("span", { class: "metric-label" }, x.label),
-          h("span", { class: "metric-val" + (v == null ? " muted" : "") },
-            v == null ? "—" : v, x.unit ? h("small", {}, " " + x.unit) : null));
+        return h("div", { class: "mrow" },
+          h("span", { class: "k" }, x.label),
+          h("span", { class: "v" + (v == null ? " muted" : "") },
+            v == null ? "—" : v + (x.unit ? x.unit : "")));
       })));
   }
 
   // Per-transfer table: a session average hides WHICH ring went wrong.
   function perTransfer(rows) {
     if (!rows || !rows.length) return null;
-    const cell = (v, suffix) => v == null ? "—" : v + (suffix || "");
-    const worst = rows.reduce((a, b) => (b.durationSec > a.durationSec ? b : a), rows[0]);
-    return h("div", {},
-      h("h4", { class: "detail-sec" }, "Per transfer"),
+    const avg = (k) => {
+      const v = rows.map((r) => r[k]).filter((x) => x != null);
+      return v.length ? v.reduce((a, b) => a + b, 0) / v.length : null;
+    };
+    const avgEc = avg("economyOfMotion"), avgSm = avg("smoothness"), avgT = avg("durationSec");
+    const bar = (v, ref) => {
+      if (v == null) return h("span", { class: "pt-none" }, "—");
+      const poor = ref != null && v < ref;
+      return h("div", { class: "pt-bar" },
+        h("div", { class: "track" }, h("i", { class: poor ? "warn" : "", style: `width:${Math.max(2, Math.min(100, v))}%` })),
+        h("span", {}, Math.round(v)));
+    };
+    return h("div", { class: "card" },
+      h("div", { class: "card-head" },
+        h("h3", {}, "Per-transfer breakdown"),
+        h("span", { class: "mono" }, "one row per ring · flagged rows fell below the session average")),
       h("table", { class: "pt-table" },
         h("thead", {}, h("tr", {},
-          ...["#", "Time", "Economy", "Smooth.", "Grasps", "Issues"].map((t) => h("th", {}, t)))),
+          h("th", {}, "RING"), h("th", { class: "num" }, "TIME"),
+          h("th", {}, "ECONOMY"), h("th", {}, "SMOOTHNESS"),
+          h("th", { class: "num" }, "GRASPS"), h("th", {}, "ISSUES"))),
         h("tbody", {}, ...rows.map((r) => {
+          const slow = avgT != null && r.durationSec > avgT;
+          const flagged = slow || r.drops || r.regrasps || !r.bimanual;
           const issues = [
             r.bimanual ? null : "no handoff",
             r.drops ? r.drops + "× drop" : null,
             r.regrasps ? r.regrasps + "× re-grasp" : null,
-          ].filter(Boolean).join(", ");
-          return h("tr", { class: r === worst && rows.length > 1 ? "pt-worst" : "" },
-            h("td", {}, r.n),
-            h("td", {}, cell(r.durationSec, " s")),
-            h("td", {}, cell(r.economyOfMotion, "%")),
-            h("td", {}, cell(r.smoothness)),
-            h("td", {}, r.grasps),
-            h("td", { class: issues ? "pt-issue" : "" }, issues || "—"));
+          ].filter(Boolean).join(" · ");
+          return h("tr", { class: flagged ? "flagged" : "" },
+            h("td", {}, h("div", { class: "pt-n" + (flagged ? " flagged" : "") },
+              h("i", {}), h("b", {}, r.n))),
+            h("td", { class: "num", style: slow ? "color:var(--warn)" : "" },
+              r.durationSec != null ? r.durationSec + "s" : "—"),
+            h("td", {}, bar(r.economyOfMotion, avgEc)),
+            h("td", {}, bar(r.smoothness, avgSm)),
+            h("td", { class: "num" }, r.grasps),
+            h("td", {}, issues
+              ? h("span", { class: "pt-issue" }, issues)
+              : h("span", { class: "pt-none" }, "clean")));
         }))));
   }
 
   /* ---- Coaching tips: turn the numbers into something to actually work on ---- */
   function tips(m) {
     const out = [];
+    const add = (tag, cls, text) => out.push({ tag, cls, text });
     if (m.bimanualSync != null && m.bimanualSync < 65) {
-      out.push("Overlap your arms more: start reaching for the next ring while you place the current one.");
+      add("COORD", "warn", "Overlap your arms more: start reaching for the next ring while you place the current one.");
     }
     if (m.economyOfMotion != null && m.economyOfMotion < 65) {
-      out.push("Movements are taking detours: aim straight from the grasp to the target peg.");
+      add("PATH", "warn", "Movements are taking detours: aim straight from the grasp to the target peg.");
     }
     if (m.smoothness != null && m.smoothness < 65) {
-      out.push("Several hesitations detected: prefer one continuous motion over stop-and-correct.");
+      add("FLOW", "warn", "Several hesitations detected: prefer one continuous motion over stop-and-correct.");
     }
-    if (m.drops) out.push("Rings were dropped: confirm the grip before lifting.");
-    if (m.regrasps) out.push("Extra re-grasps: line the gripper up with the ring before closing it.");
-    if (m.noHandoff) out.push("Some rings never changed hands — the task requires handing over mid-way.");
-    if (!out.length) {
-      const done = m.validTransfers != null && m.transfers != null && m.validTransfers >= m.transfers;
-      out.push(done ? "Clean run — no issues detected." : "No specific issues detected.");
-    }
-    return h("div", { class: "tips" },
-      h("h4", { class: "detail-sec" }, "What to work on"),
-      h("ul", { class: "tips-list" }, ...out.slice(0, 3).map((t) => h("li", {}, t))));
+    if (m.drops) add("DROP", "danger", "Rings were dropped: confirm the grip before lifting.");
+    if (m.regrasps) add("GRIP", "warn", "Extra re-grasps: line the gripper up with the ring before closing it.");
+    if (m.noHandoff) add("TECH", "danger", "Some rings never changed hands — the task requires handing over mid-way.");
+    if (!out.length) add("OK", "ok", "Clean run — no issues detected.");
+    return h("div", {},
+      h("span", { class: "eyebrow", style: "display:block;margin-bottom:11px" }, "What to work on"),
+      h("div", { class: "tips" }, ...out.slice(0, 3).map((t) =>
+        h("div", { class: "tip " + t.cls },
+          h("span", { class: "tag" }, t.tag),
+          h("span", { class: "text" }, t.text)))));
   }
 
   /* ---- Events: internal labels are not user language; translate and hide by default ---- */
@@ -244,14 +335,19 @@
     if (!events || !events.length) return null;
     const shown = showRawEvents ? events : events.filter((e) =>
       /^(placed_|returned_|drop$|handoff$|reagarres_|origen_)/.test(e.label));
-    return h("div", {},
-      h("h4", { class: "detail-sec" }, "Timeline",
+    return h("div", { class: "card" },
+      h("div", { class: "card-head" },
+        h("h3", {}, "Event timeline"),
+        h("span", { class: "mono" }, `${shown.length} events`),
         h("button", {
-          class: "btn btn-ghost btn-sm",
+          class: "btn btn-sm", style: "margin-left:auto",
           onClick: () => { showRawEvents = !showRawEvents; render(); },
-        }, showRawEvents ? "Key events only" : "Show every event")),
-      h("ul", { class: "events" }, ...shown.map((e) =>
-        h("li", {}, App.fmtDur(e.t * 1000) + " — " + humanEvent(e.label)))));
+        }, showRawEvents ? "Key events only" : "Show all")),
+      h("div", { class: "card-body" },
+        h("ul", { class: "events" }, ...shown.map((e) =>
+          h("li", {},
+            h("span", { class: "t" }, App.fmtDur(e.t * 1000)),
+            h("span", { class: "m" }, humanEvent(e.label)))))));
   }
 
   function exportSession(s) {

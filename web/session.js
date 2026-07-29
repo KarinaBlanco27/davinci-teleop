@@ -84,6 +84,8 @@
         const el = $(`live-${k}`);
         if (el && d[k] !== undefined && d[k] !== null) el.textContent = d[k];
       }
+      paintPips(d);
+      pushLiveEvents(d);
       // Auto-finish: the slave reports every ring has been placed. Runs the same flow as the
       // Finish button (broadcast stop -> final metrics).
       if (d.done) {
@@ -112,10 +114,42 @@
     });
   }
 
+  /** Ring progress strip: one pip per ring, filled as they are placed. */
+  function paintPips(d) {
+    const host = $("ringPips");
+    if (!host) return;
+    const done = d.transfers || 0, valid = d.validTransfers || 0;
+    [...host.children].forEach((pip, i) => {
+      pip.className = i < valid ? "done" : i < done ? "flagged" : "";
+    });
+  }
+
+  /** Derives a readable feed from the counters (the raw event log only arrives at the end). */
+  let prevLive = null;
+  function pushLiveEvents(d) {
+    const host = $("liveEvents");
+    if (!host) return;
+    const add = (msg, color) => {
+      if (host.firstChild && host.children.length === 1 && !host.firstChild.dataset.real) host.innerHTML = "";
+      const li = h("li", { dataset: { real: "1" } },
+        h("span", { class: "t" }, App.fmtDur((d.completionTimeSec || 0) * 1000)),
+        h("span", { class: "m", style: color ? `color:${color}` : "" }, msg));
+      host.prepend(li);
+      while (host.children.length > 12) host.lastChild.remove();
+    };
+    if (prevLive) {
+      if ((d.transfers || 0) > (prevLive.transfers || 0)) add(`Ring ${d.transfers} placed`, "#4ec9c0");
+      if ((d.handoffs || 0) > (prevLive.handoffs || 0)) add("Handed over between arms");
+      if ((d.drops || 0) > (prevLive.drops || 0)) add("Ring dropped", "#d9a441");
+    }
+    prevLive = { transfers: d.transfers, handoffs: d.handoffs, drops: d.drops };
+  }
+
   function render() {
     const root = $("view-evaluate");
     if (!root) return;
     root.innerHTML = "";
+    if (!api.isActive()) prevLive = null;
     root.append(api.isActive() ? renderActive() : renderConfig());
   }
 
@@ -125,15 +159,12 @@
   let lastStatus = null;
 
   function readinessPanel() {
-    const box = h("div", { class: "readiness", id: "readinessBox" });
-    const toggle = h("label", { class: "switch" },
-      h("input", {
-        type: "checkbox", id: "chkVisionCheck",
-        checked: App.visionDebug ? "" : null,
-        onChange: (e) => App.setVisionDebug(e.target.checked),
-      }),
-      h("span", {}, "Show detection overlay on the top camera"));
-    box.append(toggle, h("div", { class: "readiness-body", id: "readinessBody" }));
+    const box = h("div", { id: "readinessBox" },
+      h("div", { class: "check-rows", id: "readinessBody" }));
+    box.append(h("button", {
+      class: "btn btn-sm", style: "margin-top:10px",
+      onClick: () => App.setVisionDebug(!App.visionDebug),
+    }, App.visionDebug ? "Stop board scan" : "Scan board"));
     paintReadiness(box.querySelector("#readinessBody"));
     return box;
   }
@@ -142,18 +173,22 @@
     if (!el) return;
     el.innerHTML = "";
     const s = lastStatus;
+    const row = (state, label, value) => h("div", { class: "check-row " + state },
+      h("span", { class: "mark" }, state === "ok" ? "✓" : state === "bad" ? "✗" : "·"),
+      h("span", { class: "label" }, label),
+      h("span", { class: "val" }, value));
     if (!s) {
-      el.append(h("p", { class: "sub" },
-        "Turn on the overlay to check that the board and all rings are detected before starting."));
+      el.append(row("", "Board scan", "idle"),
+        h("p", { class: "sub" },
+          "Start the scan to confirm the board and every ring are detected before the run."));
       return;
     }
-    const item = (ok, text) => h("li", { class: ok ? "rd-ok" : "rd-bad" }, (ok ? "✓ " : "✗ ") + text);
     const side = s.ringsRight >= s.ringsLeft ? "right" : "left";
     const seen = Math.max(s.ringsLeft, s.ringsRight);
-    el.append(h("ul", { class: "readiness-list" },
-      item(s.calibrated, s.aruco ? "Board located (ArUco markers)" : "Board not located — check the markers"),
-      item(seen >= s.nRings, `${seen} of ${s.nRings} rings detected on the ${side} side`),
-      item(!!s.ready, s.ready ? "Ready to start" : "Fix the items above before starting")));
+    el.append(
+      row(s.calibrated ? "ok" : "bad", "Board located (ArUco)", s.calibrated ? "OK" : "NOT FOUND"),
+      row(seen >= s.nRings ? "ok" : "bad", `Rings on the ${side} side`, `${seen}/${s.nRings}`),
+      row(s.ready ? "ok" : "bad", "Ready to start", s.ready ? "YES" : "NO"));
   }
 
   // ---------- Setup (no active session) ----------
@@ -163,8 +198,11 @@
 
     const operatorInput = h("input", {
       class: "field", id: "operatorName", type: "text",
-      placeholder: "Operator name", value: lastOperator,
+      placeholder: "Full name", value: lastOperator,
     });
+    const known = [...new Set(App.store.all().map((s) => s.operator).filter(Boolean))].slice(0, 5);
+    const opChips = h("div", { class: "op-chips" }, ...known.map((n) =>
+      h("button", { class: "op-chip", onClick: () => { operatorInput.value = n; } }, n)));
 
     // Tasks the vision module cannot score yet are shown disabled: starting one would run
     // the Peg Transfer scoring on it and hand back a meaningless result.
@@ -181,16 +219,14 @@
           taskCards.querySelectorAll(".task-card").forEach((c) =>
             c.classList.toggle("selected", c.dataset.task === t.id));
           startBtn.disabled = false;
+          startHint.textContent = "Ready — " + t.label;
         },
       },
-        h("div", { class: "task-icon" }, t.icon),
-        h("div", { class: "task-body" },
-          h("h4", {}, t.label, t.available ? null : h("span", { class: "badge muted" }, "Coming soon")),
-          h("p", {}, t.desc),
-          t.available
-            ? h("div", { class: "task-meta" }, h("span", {}, `${t.rings} rings`),
-                h("span", {}, "Top camera + arm current"))
-            : null)));
+        h("div", { class: "row" },
+          h("h4", {}, t.label),
+          h("span", { class: "badge " + (t.available ? "ok" : "muted") },
+            t.available ? "Scored" : "Coming soon")),
+        h("p", {}, t.desc)));
     });
 
     const startBtn = h("button", {
@@ -201,101 +237,104 @@
         api.start(operator, selectedTask);
         render();
       },
-    }, "▶  Start evaluation session");
+    }, "Start session");
+    const startHint = h("span", { class: "hint" }, "Pick a task to begin");
 
-    const connOk = App.status.connection === "connected";
-    const connWarn = connOk
-      ? h("div", { class: "notice ok" }, "✓ Arms connected and ready.")
-      : h("div", { class: "notice warn" },
-          "⚠ The arms are not connected. You can set up the session, but connect them before starting to record the run.");
+    return h("div", { class: "eval-wrap" },
+      h("div", { class: "eval-setup" },
+        h("div", {},
+          h("h1", {}, "New assessment session"),
+          h("p", { class: "sub" },
+            "Scored automatically from the top camera and arm telemetry. No evaluator input required.")),
 
-    return h("div", { class: "view-inner" },
-      h("header", { class: "view-head" },
-        h("h2", {}, "Skills assessment"),
-        h("p", { class: "sub" }, "Pick a task, identify the operator and start. Metrics are computed automatically on the slave PC from the top camera and the arm telemetry.")),
-      connWarn,
-      h("div", { class: "form-row" },
-        h("label", { class: "form-label" }, "Operator"),
-        operatorInput),
-      h("div", { class: "form-row" },
-        h("label", { class: "form-label" }, "Task"),
-        taskCards),
-      h("div", { class: "form-row" },
-        h("label", { class: "form-label" }, "Board check"),
-        readinessPanel()),
-      h("div", { class: "form-actions" }, startBtn));
+        h("div", { class: "setup-2col" },
+          h("div", { class: "card card-body" },
+            h("span", { class: "eyebrow", style: "display:block;margin-bottom:12px" }, "01 · Operator"),
+            operatorInput, known.length ? opChips : null),
+          h("div", { class: "card card-body" },
+            h("span", { class: "eyebrow", style: "display:block;margin-bottom:12px" }, "03 · Board readiness"),
+            readinessPanel())),
+
+        h("div", { class: "card card-body" },
+          h("span", { class: "eyebrow", style: "display:block;margin-bottom:12px" }, "02 · Task"),
+          taskCards),
+
+        h("div", { class: "start-bar", id: "startBar" },
+          startBtn,
+          h("div", { class: "col" },
+            startHint,
+            h("span", { class: "mono" },
+              "Peg Transfer · 6 rings · ends automatically on the 6th placement")))));
   }
 
   // ---------- Active session ----------
   function renderActive() {
     const s = api.get();
     const task = App.taskById(s.task);
+    const rings = (task && task.rings) || 6;
 
-    // Top view: this is the camera the scoring runs on (rings and pegs), so it is the
-    // useful one during a run — and with the overlay on you see what the system detects.
-    const cams = h("div", { class: "cam-slots single" },
-      camSlot("general1", "Top view · evaluation camera"));
+    const pips = h("div", { class: "ring-pips", id: "ringPips" },
+      ...Array.from({ length: rings }, () => h("i", {})));
 
-    // Only what the slave actually streams live (~1 Hz). The movement-quality metrics need
-    // the whole trajectory, so they are computed at the end and shown in the results card.
     const LIVE = [
-      { key: "transfers", label: "Rings placed", unit: "" },
-      { key: "validTransfers", label: "Valid transfers", unit: "" },
-      { key: "handoffs", label: "Handoffs", unit: "" },
-      { key: "drops", label: "Drops", unit: "" },
-      { key: "errors", label: "Errors", unit: "" },
+      { key: "transfers", label: "RINGS PLACED", cls: "" },
+      { key: "validTransfers", label: "VALID", cls: "ok" },
+      { key: "handoffs", label: "HANDOFFS", cls: "" },
+      { key: "drops", label: "DROPS", cls: "warn" },
+      { key: "errors", label: "ERRORS", cls: "danger" },
     ];
-    const metrics = h("div", { class: "metrics-live" },
-      ...LIVE.map((m) =>
-        h("div", { class: "metric" },
-          h("span", { class: "metric-label" }, m.label),
-          h("span", { class: "metric-val", id: `live-${m.key}` }, "0"))));
+    const counters = h("div", { class: "counter-grid" },
+      ...LIVE.map((m) => h("div", { class: "counter " + m.cls },
+        h("div", { class: "k" }, m.label),
+        h("div", { class: "v", id: `live-${m.key}` }, "0"))));
 
     const notes = h("textarea", {
-      class: "field", id: "sessNotes", rows: "2",
-      placeholder: "Evaluator notes (optional)…",
+      class: "field", id: "sessNotes", rows: "2", placeholder: "Evaluator notes (optional)…",
     });
 
-    return h("div", { class: "view-inner" },
-      h("header", { class: "view-head session-head" },
-        h("div", {},
-          h("span", { class: "badge live" }, "● RECORDING"),
-          h("h2", {}, task.icon + "  " + task.label),
-          h("p", { class: "sub" }, "Operator: " + s.operator)),
-        h("div", { class: "session-timer" },
-          h("span", { class: "timer-label" }, "Time"),
-          h("span", { class: "timer", id: "sessTimer" }, App.fmtDur(Date.now() - s.startedAt)))),
-      h("div", { class: "session-grid" },
-        h("div", { class: "session-main" }, cams),
-        h("aside", { class: "session-side" },
-          h("h3", {}, "Live metrics"),
-          h("div", { class: "notice muted small" }, "Computed by the vision module on the slave PC (~1 Hz)."),
-          metrics,
-          h("h3", {}, "Notes"),
-          notes)),
-      h("div", { class: "form-actions between" },
-        h("div", { class: "row-gap" }),
-        h("div", { class: "row-gap" },
-          h("button", { class: "btn btn-ghost danger", onClick: () => finish2D("aborted") }, "Abort"),
-          h("button", { class: "btn btn-primary", onClick: () => finish2D("completed") }, "■  Finish"))));
+    return h("div", { class: "eval-wrap" },
+      h("div", { class: "run-grid" },
+        h("div", { class: "run-main" },
+          h("div", { class: "run-head" },
+            h("span", { class: "badge live" }, h("i", { class: "dot" }), "Recording"),
+            h("span", { class: "who" }, s.operator),
+            h("span", { class: "mono" }, "PEG TRANSFER"),
+            h("span", { class: "run-clock", id: "sessTimer" }, App.fmtDur(Date.now() - s.startedAt))),
+          pips,
+          mirrorTopCamera()),
+
+        h("aside", { class: "run-side" },
+          h("div", { class: "card" },
+            h("div", { class: "card-head" },
+              h("h3", {}, "Live"), h("span", { class: "mono" }, "~1 Hz from the slave")),
+            h("div", { class: "card-body" }, counters)),
+          h("div", { class: "card" },
+            h("div", { class: "card-head" }, h("h3", {}, "Live events")),
+            h("div", { class: "card-body" },
+              h("ul", { class: "live-events", id: "liveEvents" },
+                h("li", {}, h("span", { class: "m", style: "color:#5b666b" }, "waiting for the first ring…"))))),
+          h("div", { class: "card" },
+            h("div", { class: "card-head" }, h("h3", {}, "Evaluator notes")),
+            h("div", { class: "card-body" }, notes)),
+          h("div", { class: "run-actions" },
+            h("button", { class: "btn btn-ghost danger", onClick: () => finish2D("aborted") }, "Abort"),
+            h("button", { class: "btn btn-primary", onClick: () => finish2D("completed") }, "Finish")))));
   }
 
-  function camSlot(channel, label) {
-    // Reuses the MediaStream already received by teleop (same stream, several <video>)
-    const src = App.$(`video-${channel}`);
+  /** Mirrors the top camera stream already received by teleop (same stream, second <video>). */
+  function mirrorTopCamera() {
+    const src = App.$("video-general1");
     const stream = src && src.srcObject;
-    let inner;
+    const wrap = h("div", { class: "video-wrap primary" },
+      h("div", { class: "cam-tag ok" }, h("span", { class: "dot" }), "TOP · EVALUATION"));
     if (stream) {
-      const v = h("video", { class: "cam-live", autoplay: "", playsinline: "", muted: "" });
+      const v = h("video", { autoplay: "", playsinline: "", muted: "" });
       v.srcObject = stream;
-      inner = v;
+      wrap.prepend(v);
     } else {
-      inner = h("div", { class: "cam-ph" },
-        h("span", { class: "cam-ph-icon" }, "🎥"),
-        h("span", {}, "No video"),
-        h("small", {}, "connect the arms to see the feed"));
+      wrap.prepend(h("div", { class: "video-ph" }, "TOP CAMERA · NO SIGNAL"));
     }
-    return h("div", { class: "cam-slot" }, inner, h("div", { class: "cam-caption" }, label));
+    return wrap;
   }
 
   function finish2D(status) {
