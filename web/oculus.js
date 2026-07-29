@@ -33,6 +33,7 @@
 
   const state = {
     selectedTask: App.TASKS[0].id,
+    operator: localStorage.getItem("davinci_last_operator") || "Guest",
     lastCounts: { transfers: 0, errors: 0 },
     finishArmed: false,
     finishTimer: null,
@@ -92,13 +93,13 @@
      width is derived, which keeps type and spacing in the same units. */
   const LINE_K = 1.84;
   const T = {
-    hero: 0.100,   // the score number
-    big: 0.060,    // live counter values
-    title: 0.042,  // panel titles
-    lead: 0.034,   // buttons, emphasised rows
-    body: 0.028,   // rows, values
-    small: 0.024,  // secondary lines, event feed
-    micro: 0.020,  // eyebrows, camera captions, counter labels
+    hero: 0.120,   // the score number
+    big: 0.072,    // live counter values
+    title: 0.050,  // panel titles
+    lead: 0.040,   // buttons, emphasised rows
+    body: 0.034,   // rows, values
+    small: 0.029,  // secondary lines, event feed
+    micro: 0.024,  // eyebrows, camera captions, counter labels
   };
 
   function label(value, opts) {
@@ -208,14 +209,14 @@
   // overlay that covers the top camera is exactly the one you need to watch while
   // scanning the board.
   const LAYOUT = {
-    left:     { pos: "-1.42 -0.02 -2.0", rot: "0 22 0",  h: 0.72 },
-    right:    { pos: "1.42 -0.02 -2.0",  rot: "0 -22 0", h: 0.72 },
-    general1: { pos: "0 0.78 -2.2",      rot: "0 0 0",   h: 0.92 },
+    left:     { pos: "-1.45 0.16 -2.0", rot: "0 22 0",  h: 0.72 },
+    right:    { pos: "1.45 0.16 -2.0",  rot: "0 -22 0", h: 0.72 },
+    general1: { pos: "0 0.88 -2.25",    rot: "0 0 0",   h: 0.92 },
   };
   function layoutFor(name, i, n) {
     if (LAYOUT[name]) return LAYOUT[name];
     const x = (i - (n - 1) / 2) * 2.1;
-    return { pos: `${x.toFixed(2)} -0.02 -2.0`, rot: `0 ${(-(i - (n - 1) / 2) * 22).toFixed(0)} 0`, h: 0.72 };
+    return { pos: `${x.toFixed(2)} 0.16 -2.0`, rot: `0 ${(-(i - (n - 1) / 2) * 22).toFixed(0)} 0`, h: 0.72 };
   }
 
   /* Live video texture. Rebinds whenever the stream (re)starts, so a camera that
@@ -420,7 +421,7 @@
   /* ------------------------------------------------------------------ *
    * Menu (idle)
    * ------------------------------------------------------------------ */
-  const taskButtons = [];
+  const taskButtons = [], operatorButtons = [];
 
   // Mirrors the 2D "New assessment session" card step for step: operator, task,
   // board readiness. Starting a run from VR must be exactly as informed a decision
@@ -428,33 +429,46 @@
   function buildMenu() {
     const menu = document.createElement("a-entity");
     menu.setAttribute("id", "vrMenu");
-    menu.setAttribute("position", "0 -0.85 -1.45");
+    menu.setAttribute("position", "0 -0.82 -1.5");
     menu.setAttribute("visible", String(!App.sessionApi.isActive()));
 
-    /* Wide, short and low — the same "console surface" the HUD occupies.
-       An overlay sits nearer the eye than the panels, so it covers far more of
-       the view than its width suggests: a tall menu here swallowed the top
-       camera, which is precisely what you watch while scanning the board. */
-    menu.appendChild(plane(1.92, 1.17, C.line, { pos: "0 0 -0.012", opacity: 0.9 }));
-    menu.appendChild(plane(1.90, 1.15, C.surface, { pos: "0 0 -0.008", opacity: 0.97 }));
-    menu.appendChild(plane(1.90, 0.05, C.accent, { pos: "0 0.55 -0.006" }));
+    /* Wide and low — the same "console surface" the HUD occupies. An overlay sits
+       nearer the eye than the camera panels, so it covers far more of the view
+       than its size suggests; this one is kept below them on purpose. */
+    menu.appendChild(plane(2.12, 1.48, C.line, { pos: "0 0 -0.012", opacity: 0.9 }));
+    menu.appendChild(plane(2.10, 1.46, C.surface, { pos: "0 0 -0.008", opacity: 0.97 }));
+    menu.appendChild(plane(2.10, 0.055, C.accent, { pos: "0 0.7025 -0.006" }));
 
     menu.appendChild(label("NEW ASSESSMENT SESSION", {
-      size: T.title, color: C.text, align: "left", pos: "-0.90 0.455 0.01",
+      size: T.title, color: C.text, align: "left", pos: "-1.00 0.605 0.01",
     }));
-    menu.appendChild(label("—", {
-      size: T.small, color: C.muted, align: "right", pos: "0.90 0.455 0.01", id: "vrMenuOperator",
-    }));
-    menu.appendChild(plane(1.78, 0.004, C.line, { pos: "0 0.395 0.005", opacity: 0.7 }));
+    menu.appendChild(plane(1.98, 0.004, C.line, { pos: "0 0.545 0.005", opacity: 0.7 }));
 
-    // ── Left column · task
+    // ── 01 · Operator. No keyboard in VR, so it is a pick list: whoever has run
+    //    before, plus Guest. The desktop console remains the place to type a new name.
+    menu.appendChild(label("OPERATOR", {
+      size: T.micro, color: C.accent, align: "left", pos: "-1.00 0.475 0.01",
+    }));
+    operatorButtons.length = 0;
+    knownOperators().forEach((name, i) => {
+      const b = vrButton(name.length > 15 ? name.slice(0, 14) + "…" : name, {
+        pos: `${-0.78 + i * 0.52} 0.375 0.01`, w: 0.46, h: 0.13, wrap: 18, size: T.body,
+        onClick: () => selectOperator(name),
+      });
+      b.dataset.operator = name;
+      operatorButtons.push(b);
+      menu.appendChild(b);
+    });
+    menu.appendChild(plane(1.98, 0.004, C.line, { pos: "0 0.29 0.005", opacity: 0.7 }));
+
+    // ── 02 · Task
     menu.appendChild(label("TASK", {
-      size: T.micro, color: C.accent, align: "left", pos: "-0.90 0.335 0.01",
+      size: T.micro, color: C.accent, align: "left", pos: "-1.00 0.225 0.01",
     }));
     taskButtons.length = 0;
     App.TASKS.forEach((t, i) => {
       const b = vrButton(t.available ? t.label : `${t.label} · soon`, {
-        pos: `-0.47 ${0.225 - i * 0.155} 0.01`, w: 0.84, h: 0.13, wrap: 24,
+        pos: `-0.52 ${0.11 - i * 0.17} 0.01`, w: 0.95, h: 0.15, wrap: 24,
         size: T.body, enabled: !!t.available,
         onClick: () => selectTask(t.id),
       });
@@ -464,9 +478,9 @@
       menu.appendChild(b);
     });
 
-    // ── Right column · board readiness (the desktop panel's three checks)
+    // ── 03 · Board readiness (the desktop panel's three checks)
     menu.appendChild(label("BOARD READINESS", {
-      size: T.micro, color: C.accent, align: "left", pos: "0.06 0.335 0.01",
+      size: T.micro, color: C.accent, align: "left", pos: "0.06 0.225 0.01",
     }));
     const checks = [
       ["vrChkBoard", "Board located (ArUco)"],
@@ -474,21 +488,21 @@
       ["vrChkReady", "Ready to start"],
     ];
     checks.forEach(([id, text], i) => {
-      const ry = 0.225 - i * 0.058;             // 0.058 > line height 0.024 x 1.35
+      const ry = 0.11 - i * 0.075;               // 0.075 > line height 0.024 x 1.35
       menu.appendChild(label(text, { size: T.micro, color: C.muted, align: "left", pos: `0.06 ${ry} 0.01` }));
-      menu.appendChild(label("—", { id, size: T.micro, color: C.muted, align: "right", pos: `0.90 ${ry} 0.01` }));
+      menu.appendChild(label("—", { id, size: T.micro, color: C.muted, align: "right", pos: `1.00 ${ry} 0.01` }));
     });
     menu.appendChild(vrButton("Scan board", {
-      id: "vrScanBtn", pos: "0.48 -0.01 0.01", w: 0.5, h: 0.11, wrap: 18, size: T.small,
+      id: "vrScanBtn", pos: "0.53 -0.155 0.01", w: 0.62, h: 0.13, wrap: 18, size: T.small,
       onClick: () => App.setVisionDebug(!App.visionDebug),
     }));
 
     // ── Full width · link state, then start
     menu.appendChild(label("—", {
-      size: T.micro, color: C.muted, pos: "0 -0.235 0.01", id: "vrMenuLink", wrap: 62,
+      size: T.micro, color: C.muted, pos: "0 -0.35 0.01", id: "vrMenuLink", wrap: 66,
     }));
     menu.appendChild(vrButton("START SESSION", {
-      id: "vrStartBtn", pos: "0 -0.355 0.01", w: 1.05, h: 0.145, size: T.lead,
+      id: "vrStartBtn", pos: "0 -0.48 0.01", w: 1.25, h: 0.17, size: T.lead,
       color: C.accentDim, edge: C.accent, onClick: startFromVR,
     }));
 
@@ -498,11 +512,30 @@
     ];
     tools.forEach(([text, fn], i) => {
       menu.appendChild(vrButton(text, {
-        pos: `${-0.705 + i * 0.47} -0.495 0.01`, w: 0.43, h: 0.095, wrap: 16,
+        pos: `${-0.78 + i * 0.52} -0.655 0.01`, w: 0.48, h: 0.11, wrap: 16,
         size: T.micro, onClick: fn,
       }));
     });
     return menu;
+  }
+
+  /* Operators offered in VR: everyone who has run before (most recent first),
+     the last one used, and Guest as a fallback. Capped at four so the row fits. */
+  function knownOperators() {
+    const seen = [];
+    const add = (n) => { if (n && !seen.includes(n)) seen.push(n); };
+    add(localStorage.getItem("davinci_last_operator"));
+    App.store.all().forEach((s) => add(s.operator));
+    add("Guest");
+    return seen.slice(0, 4);
+  }
+
+  function selectOperator(name) {
+    state.operator = name;
+    operatorButtons.forEach((b) => {
+      const on = b.dataset.operator === name;
+      b._setColor(on ? C.accentDim : C.surfaceHi, on ? C.accent : C.line);
+    });
   }
 
   /** One state, two buttons: the menu's before a run and the HUD's during it.
@@ -580,8 +613,6 @@
     setText(el, txt);
     el.setAttribute("text", "color", linked && live.length === channels().length ? C.ok
       : linked ? C.warn : C.danger);
-    const op = document.getElementById("vrMenuOperator");
-    if (op) setText(op, `Operator · ${localStorage.getItem("davinci_last_operator") || "Guest"}`);
   }
 
   /* ------------------------------------------------------------------ *
@@ -600,49 +631,49 @@
   function buildHud() {
     const hud = document.createElement("a-entity");
     hud.setAttribute("id", "vrHud");
-    hud.setAttribute("position", "0 -0.80 -1.45");
+    hud.setAttribute("position", "0 -0.82 -1.5");
     hud.setAttribute("visible", String(App.sessionApi.isActive()));
 
-    hud.appendChild(plane(1.92, 1.04, C.line, { pos: "0 0 -0.012", opacity: 0.85 }));
-    hud.appendChild(plane(1.90, 1.02, C.surface, { pos: "0 0 -0.008", opacity: 0.95 }));
-    hud.appendChild(plane(0.05, 1.02, C.accent, { pos: "-0.925 0 -0.006" }));
+    hud.appendChild(plane(2.12, 1.18, C.line, { pos: "0 0 -0.012", opacity: 0.85 }));
+    hud.appendChild(plane(2.10, 1.16, C.surface, { pos: "0 0 -0.008", opacity: 0.95 }));
+    hud.appendChild(plane(0.05, 1.16, C.accent, { pos: "-1.025 0 -0.006" }));
 
-    hud.appendChild(plane(0.05, 0.05, C.danger, { pos: "-0.885 0.415 0.01" }));
+    hud.appendChild(plane(0.05, 0.05, C.danger, { pos: "-0.985 0.47 0.01" }));
     hud.appendChild(label("—", {
-      id: "vrHudTask", size: T.lead, color: C.accent, align: "left", pos: "-0.835 0.415 0.01",
+      id: "vrHudTask", size: T.lead, color: C.accent, align: "left", pos: "-0.93 0.47 0.01",
     }));
     hud.appendChild(label("—", {
-      id: "vrHudOperator", size: T.small, color: C.muted, align: "right", pos: "0.66 0.415 0.01",
+      id: "vrHudOperator", size: T.small, color: C.muted, align: "right", pos: "0.70 0.47 0.01",
     }));
     hud.appendChild(label("0:00", {
-      id: "vrHudTimer", size: T.title, color: C.text, align: "right", pos: "0.90 0.415 0.01",
+      id: "vrHudTimer", size: T.title, color: C.text, align: "right", pos: "1.00 0.47 0.01",
     }));
-    hud.appendChild(plane(1.78, 0.004, C.line, { pos: "0 0.355 0.005", opacity: 0.7 }));
+    hud.appendChild(plane(1.98, 0.004, C.line, { pos: "0 0.40 0.005", opacity: 0.7 }));
 
     const pips = document.createElement("a-entity");
     pips.setAttribute("id", "vrPips");
-    pips.setAttribute("position", "-0.865 0.29 0.01");
+    pips.setAttribute("position", "-0.96 0.325 0.01");
     const rings = (App.taskById(state.selectedTask) || {}).rings || 6;
     for (let i = 0; i < rings; i++) {
-      pips.appendChild(plane(0.045, 0.045, C.line, { pos: `${i * 0.062} 0 0`, id: `vrPip-${i}` }));
+      pips.appendChild(plane(0.05, 0.05, C.line, { pos: `${i * 0.07} 0 0`, id: `vrPip-${i}` }));
     }
     hud.appendChild(pips);
 
     LIVE_COUNTERS.forEach((c, i) => {
-      const x = -0.76 + i * 0.35;
+      const x = -0.80 + i * 0.40;
       hud.appendChild(label("0", {
-        id: `vrLive-${c.key}`, size: T.big, color: c.color, pos: `${x} 0.13 0.01`,
+        id: `vrLive-${c.key}`, size: T.big, color: c.color, pos: `${x} 0.16 0.01`,
       }));
-      hud.appendChild(label(c.label, { size: T.micro, color: C.muted, pos: `${x} 0.045 0.01` }));
+      hud.appendChild(label(c.label, { size: T.micro, color: C.muted, pos: `${x} 0.065 0.01` }));
     });
 
     hud.appendChild(label("LIVE EVENTS", {
-      size: T.micro, color: C.accent, align: "left", pos: "-0.90 -0.055 0.01",
+      size: T.micro, color: C.accent, align: "left", pos: "-1.00 -0.045 0.01",
     }));
     for (let i = 0; i < 3; i++) {
       hud.appendChild(label("", {
-        id: `vrEvent-${i}`, size: T.small, color: C.muted, align: "left", wrap: 44,
-        pos: `-0.90 ${-0.145 - i * 0.062} 0.01`,   // 0.062 > line height 0.024 x 1.35
+        id: `vrEvent-${i}`, size: T.small, color: C.muted, align: "left", wrap: 46,
+        pos: `-1.00 ${-0.145 - i * 0.075} 0.01`,   // 0.075 > line height 0.029 x 1.35
       }));
     }
 
@@ -651,16 +682,16 @@
        reset when there is no session) and recordings keep the clean frames — so
        it is safe to check what the detector sees without ruining the run. */
     hud.appendChild(vrButton("Debug view · OFF", {
-      id: "vrDebugBtn", pos: "0.10 -0.33 0.01", w: 0.52, h: 0.11, wrap: 22, size: T.micro,
+      id: "vrDebugBtn", pos: "0.16 -0.36 0.01", w: 0.60, h: 0.125, wrap: 22, size: T.micro,
       onClick: () => App.setVisionDebug(!App.visionDebug),
     }));
 
     hud.appendChild(vrButton("FINISH", {
-      id: "vrFinishBtn", pos: "0.68 -0.16 0.01", w: 0.44, h: 0.145, wrap: 12, size: T.lead,
+      id: "vrFinishBtn", pos: "0.76 -0.17 0.01", w: 0.50, h: 0.16, wrap: 12, size: T.lead,
       color: "#5c1f22", edge: C.danger, onClick: finishFromVR,
     }));
     hud.appendChild(vrButton("Abort", {
-      pos: "0.68 -0.33 0.01", w: 0.44, h: 0.11, wrap: 14, size: T.small, onClick: abortFromVR,
+      pos: "0.76 -0.37 0.01", w: 0.50, h: 0.125, wrap: 14, size: T.small, onClick: abortFromVR,
     }));
     return hud;
   }
@@ -706,23 +737,23 @@
   function buildResults() {
     const r = document.createElement("a-entity");
     r.setAttribute("id", "vrResults");
-    r.setAttribute("position", "0 -0.60 -1.5");
+    r.setAttribute("position", "0 -0.80 -1.55");
     r.setAttribute("visible", "false");
 
-    r.appendChild(plane(1.62, 1.48, C.line, { pos: "0 0 -0.012", opacity: 0.92 }));
-    r.appendChild(plane(1.6, 1.46, C.surface, { pos: "0 0 -0.008", opacity: 0.98 }));
-    r.appendChild(plane(1.6, 0.06, C.ok, { pos: "0 0.70 -0.006", id: "vrResAccent" }));
+    r.appendChild(plane(1.82, 1.62, C.line, { pos: "0 0 -0.012", opacity: 0.92 }));
+    r.appendChild(plane(1.80, 1.60, C.surface, { pos: "0 0 -0.008", opacity: 0.98 }));
+    r.appendChild(plane(1.80, 0.06, C.ok, { pos: "0 0.77 -0.006", id: "vrResAccent" }));
 
-    r.appendChild(label("TASK COMPLETE", { id: "vrResTitle", size: T.title, color: C.text, pos: "0 0.60 0.01" }));
-    r.appendChild(label("—", { id: "vrResSub", size: T.small, color: C.muted, pos: "0 0.51 0.01", wrap: 56 }));
-    r.appendChild(plane(1.48, 0.004, C.line, { pos: "0 0.45 0.005", opacity: 0.7 }));
+    r.appendChild(label("TASK COMPLETE", { id: "vrResTitle", size: T.title, color: C.text, pos: "0 0.67 0.01" }));
+    r.appendChild(label("—", { id: "vrResSub", size: T.small, color: C.muted, pos: "0 0.575 0.01", wrap: 60 }));
+    r.appendChild(plane(1.68, 0.004, C.line, { pos: "0 0.51 0.005", opacity: 0.7 }));
 
     // Score block
-    r.appendChild(label("—", { id: "vrResScore", size: T.hero, color: C.accent, pos: "-0.40 0.32 0.01" }));
-    r.appendChild(label("SCORE / 100", { size: T.micro, color: C.muted, pos: "-0.40 0.225 0.01" }));
-    r.appendChild(label("—", { id: "vrResLevel", size: T.lead, color: C.text, pos: "0.36 0.32 0.01" }));
-    r.appendChild(label("LEVEL", { size: T.micro, color: C.muted, pos: "0.36 0.225 0.01" }));
-    r.appendChild(plane(0.004, 0.16, C.line, { pos: "0 0.29 0.005", opacity: 0.7 }));
+    r.appendChild(label("—", { id: "vrResScore", size: T.hero, color: C.accent, pos: "-0.45 0.365 0.01" }));
+    r.appendChild(label("SCORE / 100", { size: T.micro, color: C.muted, pos: "-0.45 0.245 0.01" }));
+    r.appendChild(label("—", { id: "vrResLevel", size: T.lead, color: C.text, pos: "0.42 0.365 0.01" }));
+    r.appendChild(label("LEVEL", { size: T.micro, color: C.muted, pos: "0.42 0.245 0.01" }));
+    r.appendChild(plane(0.004, 0.20, C.line, { pos: "0 0.325 0.005", opacity: 0.7 }));
 
     // Metric meters
     const rows = [
@@ -731,26 +762,26 @@
       { key: "bimanualSync", label: "Bimanual coordination" },
     ];
     rows.forEach((row, i) => {
-      const y = 0.10 - i * 0.145;
-      r.appendChild(label(row.label, { size: T.micro, color: C.muted, pos: `-0.70 ${y} 0.01`, align: "left" }));
+      const y = 0.11 - i * 0.165;
+      r.appendChild(label(row.label, { size: T.small, color: C.muted, pos: `-0.80 ${y} 0.01`, align: "left" }));
       r.appendChild(label("—", {
-        id: `vrRes-${row.key}`, size: T.micro, color: C.text, pos: `0.70 ${y} 0.01`, align: "right",
+        id: `vrRes-${row.key}`, size: T.small, color: C.text, pos: `0.80 ${y} 0.01`, align: "right",
       }));
       const m = document.createElement("a-entity");
       m.setAttribute("id", `vrMeter-${row.key}`);
-      m.setAttribute("position", `0 ${y - 0.048} 0.01`);
+      m.setAttribute("position", `0 ${y - 0.058} 0.01`);
       r.appendChild(m);
     });
 
-    r.appendChild(label("—", { id: "vrResErrors", size: T.micro, color: C.muted, pos: "0 -0.36 0.01", wrap: 58 }));
+    r.appendChild(label("—", { id: "vrResErrors", size: T.micro, color: C.muted, pos: "0 -0.395 0.01", wrap: 62 }));
 
     r.appendChild(vrButton("New session", {
-      pos: "-0.36 -0.52 0.01", w: 0.6, h: 0.15, size: T.body,
+      pos: "-0.42 -0.58 0.01", w: 0.68, h: 0.17, size: T.body,
       color: C.accentDim, edge: C.accent,
       onClick: () => { hideResults(); showMenu(true); },
     }));
     r.appendChild(vrButton("Close", {
-      pos: "0.36 -0.52 0.01", w: 0.6, h: 0.15, size: T.body,
+      pos: "0.42 -0.58 0.01", w: 0.68, h: 0.17, size: T.body,
       onClick: () => { hideResults(); showMenu(true); },
     }));
     return r;
@@ -809,7 +840,7 @@
       host.innerHTML = "";
       const frac = v == null ? 0 : v / max;
       const col = frac >= 0.8 ? C.ok : frac >= 0.6 ? C.warn : C.danger;
-      host.appendChild(meter(frac, { w: 1.4, color: col }));
+      host.appendChild(meter(frac, { w: 1.6, color: col }));
     });
 
     const n = (v, one, many) => `${v} ${v === 1 ? one : many}`;
@@ -830,21 +861,21 @@
     bar.setAttribute("position", "0 -0.34 -0.78");
 
     const estop = vrButton("STOP", {
-      id: "vrEstop", pos: "0 0 0", w: 0.26, h: 0.105, wrap: 10, size: T.small,
+      id: "vrEstop", pos: "0 0 0", w: 0.30, h: 0.125, wrap: 10, size: T.body,
       color: "#5c1f22", edge: C.danger, onClick: () => App.safety.toggleEstop(),
     });
     bar.appendChild(estop);
     bar.appendChild(vrButton("Recenter", {
-      pos: "0.34 0 0", w: 0.32, h: 0.09, wrap: 14, size: T.micro, onClick: recenter,
+      pos: "0.40 0 0", w: 0.38, h: 0.11, wrap: 14, size: T.micro, onClick: recenter,
     }));
     bar.appendChild(vrButton("Menu", {
-      pos: "-0.34 0 0", w: 0.32, h: 0.09, wrap: 12, size: T.micro, onClick: () => {
+      pos: "-0.40 0 0", w: 0.38, h: 0.11, wrap: 12, size: T.micro, onClick: () => {
         hideResults();
         if (!App.sessionApi.isActive()) { showMenu(true); anchorConsole(); }
       },
     }));
 
-    bar.appendChild(label("RTT --", { id: "vrRtt", size: T.micro, color: C.ok, pos: "0 0.095 0" }));
+    bar.appendChild(label("RTT --", { id: "vrRtt", size: T.micro, color: C.ok, pos: "0 0.115 0" }));
     return bar;
   }
 
@@ -1180,6 +1211,7 @@
       paintDebugButtons();
       resumeVideos();
       selectTask(state.selectedTask);
+      selectOperator(state.operator);
     }, { once: true });
 
     // THE anchoring fix: on entering immersive mode the head pose is finally
@@ -1231,10 +1263,13 @@
     const task = App.taskById(state.selectedTask);
     if (!task || !task.available) { SFX.nope(); vrToast("That task cannot be scored yet", C.warn); return; }
     if (App.sessionApi.isActive()) { SFX.nope(); return; }
-    const operator = localStorage.getItem("davinci_last_operator") || "Guest";
+    const operator = state.operator || "Guest";
+    // Same key the desktop console uses, so whoever was picked here is the name
+    // it offers next time — on either front-end.
+    localStorage.setItem("davinci_last_operator", operator);
     App.sessionApi.start(operator, state.selectedTask);
     SFX.start();
-    vrToast("Session started · " + task.label, C.ok);
+    vrToast(`${operator} · ${task.label}`, C.ok);
   }
 
   // Finishing takes TWO confirmations: a stray pinch must not end a run.
@@ -1380,9 +1415,9 @@
     if (!cam) return;
     if (!toastEl) {
       toastEl = document.createElement("a-entity");
-      toastEl.appendChild(plane(0.66, 0.1, C.line, { pos: "0 0 -0.012", opacity: 0.9 }));
-      toastEl.appendChild(plane(0.645, 0.085, C.surface, { pos: "0 0 -0.01", opacity: 0.96 }));
-      const t = label("", { size: T.body, color: C.text, pos: "0 0 0.01", wrap: 30 });
+      toastEl.appendChild(plane(0.82, 0.125, C.line, { pos: "0 0 -0.012", opacity: 0.9 }));
+      toastEl.appendChild(plane(0.80, 0.11, C.surface, { pos: "0 0 -0.01", opacity: 0.96 }));
+      const t = label("", { size: T.lead, color: C.text, pos: "0 0 0.01", wrap: 30 });
       t.setAttribute("id", "vrToastText");
       toastEl.appendChild(t);
       scene.appendChild(toastEl);
