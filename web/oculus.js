@@ -209,19 +209,45 @@
       tex.minFilter = THREE.LinearFilter;
       tex.magFilter = THREE.LinearFilter;
       if ("colorSpace" in tex) tex.colorSpace = THREE.SRGBColorSpace;
-      mesh.material = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
+      // DoubleSide on purpose: panels can be dragged and rotated freely, and a
+      // single-sided plane turned past 90 degrees culls its face — the operator
+      // sees a black rectangle with no hint that they are looking at its back.
+      mesh.material = new THREE.MeshBasicMaterial({
+        map: tex, toneMapped: false, side: THREE.DoubleSide,
+      });
       this.bound = true;
     },
-    tick: function () {
-      // Throttled by A-Frame to every frame; the check is trivial.
-      const live = !!(this.video && this.video.readyState >= 2 && this.video.videoWidth > 0);
-      if (live === this._live) return;
-      this._live = live;
-      const ph = document.getElementById(`vrnosig-${this.data.channel}`);
-      if (ph) ph.setAttribute("visible", !live);
-      if (live && !this.bound) this.apply();
-      const dot = document.getElementById(`vrdot-${this.data.channel}`);
-      if (dot) dot.setAttribute("material", "color", live ? C.ok : C.warn);
+    tick: function (t) {
+      const ch = this.data.channel;
+      const v = this.video;
+      const live = !!(v && v.readyState >= 2 && v.videoWidth > 0);
+      if (live !== this._live) {
+        this._live = live;
+        const ph = document.getElementById(`vrnosig-${ch}`);
+        if (ph) ph.setAttribute("visible", !live);
+        if (live && !this.bound) this.apply();
+        const dot = document.getElementById(`vrdot-${ch}`);
+        if (dot) dot.setAttribute("material", "color", live ? C.ok : C.warn);
+      }
+      /* Per-panel diagnostic, refreshed twice a second. A black panel is
+         ambiguous — no stream, stream without frames and a panel facing away all
+         look identical. This line says which one it is, inside the headset. */
+      if (t - (this._lastDiag || 0) < 500) return;
+      this._lastDiag = t;
+      const diag = document.getElementById(`vrdiag-${ch}`);
+      if (!diag) return;
+      if (live) {
+        const fps = (document.getElementById(`fps-${ch}`) || {}).textContent || "";
+        setText(diag, `${v.videoWidth}x${v.videoHeight}  ${fps}`.trim());
+        diag.setAttribute("text", "color", C.muted);
+      } else {
+        const link = App.status.arms[ch] || "idle";
+        const why = !v ? "no video element"
+          : v.srcObject ? `stream open · no frames (readyState ${v.readyState})`
+          : `no stream · link ${link}`;
+        setText(diag, why);
+        diag.setAttribute("text", "color", C.warn);
+      }
     },
     remove: function () {
       if (this.video) ["loadedmetadata", "playing", "canplay", "resize"].forEach((ev) =>
@@ -248,15 +274,20 @@
     screen.setAttribute("stream-screen", `src: #video-${name}; channel: ${name}`);
 
     const tag = label(App.label(name).toUpperCase(), {
-      w: 2.4, color: C.muted, pos: `${-wid / 2 + 0.17} ${hgt / 2 + 0.045} 0.01`, align: "left",
+      w: 2.4, color: C.muted, id: `vrtag-${name}`,
+      pos: `${-wid / 2 + 0.17} ${hgt / 2 + 0.045} 0.01`, align: "left",
     });
     const dot = plane(0.028, 0.028, C.warn, { pos: `${-wid / 2 + 0.055} ${hgt / 2 + 0.045} 0.01`, id: `vrdot-${name}` });
     const nosig = label("NO SIGNAL", {
       w: 2.2, color: C.muted, pos: "0 0 0.01", id: `vrnosig-${name}`,
     });
+    const diag = label("", {
+      w: 2.6, color: C.muted, align: "right", id: `vrdiag-${name}`,
+      pos: `${wid / 2 - 0.02} ${hgt / 2 + 0.045} 0.01`,
+    });
 
     g.appendChild(edge); g.appendChild(bezel); g.appendChild(screen);
-    g.appendChild(dot); g.appendChild(tag); g.appendChild(nosig);
+    g.appendChild(dot); g.appendChild(tag); g.appendChild(nosig); g.appendChild(diag);
     return g;
   }
 
@@ -272,6 +303,14 @@
     set(`vrscreen-${name}`, W, H);
     set(`vrbezel-${name}`, W + 0.05, H + 0.13);
     set(`vredge-${name}`, W + 0.062, H + 0.142);
+    // The chrome sits on the panel edges, so it has to follow the new width.
+    const move = (id, x, y) => {
+      const el = document.getElementById(id);
+      if (el) el.setAttribute("position", `${x} ${y} 0.01`);
+    };
+    move(`vrdot-${name}`, -W / 2 + 0.055, H / 2 + 0.045);
+    move(`vrtag-${name}`, -W / 2 + 0.17, H / 2 + 0.045);
+    move(`vrdiag-${name}`, W / 2 - 0.02, H / 2 + 0.045);
   }
   function applyAllAspects() {
     channels().forEach((name) => {
@@ -353,27 +392,30 @@
    * ------------------------------------------------------------------ */
   const taskButtons = [];
 
+  // Mirrors the 2D "New assessment session" card step for step: operator, task,
+  // board readiness. Starting a run from VR must be exactly as informed a decision
+  // as starting it from the desktop console.
   function buildMenu() {
     const menu = document.createElement("a-entity");
     menu.setAttribute("id", "vrMenu");
-    menu.setAttribute("position", "0 0.02 -1.45");
+    menu.setAttribute("position", "0 0.05 -1.55");
     menu.setAttribute("visible", String(!App.sessionApi.isActive()));
 
-    menu.appendChild(plane(1.52, 1.72, C.line, { pos: "0 0 -0.012", opacity: 0.9 }));
-    menu.appendChild(plane(1.5, 1.7, C.surface, { pos: "0 0 -0.008", opacity: 0.97 }));
-    menu.appendChild(plane(1.5, 0.055, C.accent, { pos: "0 0.822 -0.006" }));
+    menu.appendChild(plane(1.74, 2.04, C.line, { pos: "0 0 -0.012", opacity: 0.9 }));
+    menu.appendChild(plane(1.72, 2.02, C.surface, { pos: "0 0 -0.008", opacity: 0.97 }));
+    menu.appendChild(plane(1.72, 0.055, C.accent, { pos: "0 0.982 -0.006" }));
 
-    menu.appendChild(label("NEW ASSESSMENT SESSION", {
-      w: 2.1, color: C.text, pos: "0 0.72 0.01",
-    }));
-    menu.appendChild(label(`Operator · ${localStorage.getItem("davinci_last_operator") || "Guest"}`, {
-      w: 1.7, color: C.muted, pos: "0 0.6 0.01", id: "vrMenuOperator",
+    menu.appendChild(label("NEW ASSESSMENT SESSION", { w: 2.2, color: C.text, pos: "0 0.9 0.01" }));
+    menu.appendChild(label("—", {
+      w: 1.8, color: C.muted, pos: "0 0.79 0.01", id: "vrMenuOperator",
     }));
 
+    // 02 · Task
+    menu.appendChild(label("TASK", { w: 3.4, color: C.accent, align: "left", pos: "-0.8 0.66 0.01" }));
     taskButtons.length = 0;
     App.TASKS.forEach((t, i) => {
       const b = vrButton(t.available ? t.label : `${t.label}  ·  coming soon`, {
-        pos: `0 ${0.42 - i * 0.2} 0.01`, w: 1.28, h: 0.17, wrap: 26,
+        pos: `0 ${0.53 - i * 0.19} 0.01`, w: 1.5, h: 0.16, wrap: 30,
         enabled: !!t.available,
         onClick: () => selectTask(t.id),
       });
@@ -383,28 +425,74 @@
       menu.appendChild(b);
     });
 
-    const yBase = 0.42 - App.TASKS.length * 0.2;
+    // 03 · Board readiness — same three checks as the desktop panel. Starting with a
+    // mis-detected board silently corrupts the whole run, so it belongs in VR too.
+    let y = 0.53 - App.TASKS.length * 0.19 - 0.02;
+    menu.appendChild(label("BOARD READINESS", { w: 3.4, color: C.accent, align: "left", pos: `-0.8 ${y} 0.01` }));
+    const checks = [
+      ["vrChkBoard", "Board located (ArUco)"],
+      ["vrChkRings", "Rings on the starting side"],
+      ["vrChkReady", "Ready to start"],
+    ];
+    checks.forEach(([id, text], i) => {
+      const ry = y - 0.11 - i * 0.085;
+      menu.appendChild(label(text, { w: 3.6, color: C.muted, align: "left", pos: `-0.78 ${ry} 0.01` }));
+      menu.appendChild(label("—", { id, w: 3.6, color: C.muted, align: "right", pos: `0.78 ${ry} 0.01` }));
+    });
+    y -= 0.11 + checks.length * 0.085;
 
-    // Link readiness: tells the operator whether the run will actually be scored
-    // BEFORE they start, instead of finding out when the results come back empty.
+    menu.appendChild(vrButton("Scan board", {
+      id: "vrScanBtn", pos: `0 ${y - 0.03} 0.01`, w: 0.7, h: 0.15, wrap: 20,
+      onClick: () => {
+        App.setVisionDebug(!App.visionDebug);
+        const b = document.getElementById("vrScanBtn");
+        if (b) b._setLabel(App.visionDebug ? "Stop scan" : "Scan board");
+      },
+    }));
+    y -= 0.03;
+
+    // Link state: whether the run will be scored at all.
     menu.appendChild(label("—", {
-      w: 1.9, color: C.muted, pos: `0 ${yBase + 0.03} 0.01`, id: "vrMenuLink", wrap: 40,
+      w: 2.0, color: C.muted, pos: `0 ${y - 0.15} 0.01`, id: "vrMenuLink", wrap: 46,
     }));
 
     menu.appendChild(vrButton("START SESSION", {
-      id: "vrStartBtn", pos: `0 ${yBase - 0.13} 0.01`, w: 1.28, h: 0.22,
+      id: "vrStartBtn", pos: `0 ${y - 0.31} 0.01`, w: 1.5, h: 0.22,
       color: C.accentDim, edge: C.accent, onClick: startFromVR,
     }));
 
-    const row = yBase - 0.36;
-    menu.appendChild(vrButton("Recenter", { pos: `-0.44 ${row} 0.01`, w: 0.4, h: 0.15, wrap: 16, onClick: recenter }));
-    menu.appendChild(vrButton("Rearrange", { pos: `0 ${row} 0.01`, w: 0.4, h: 0.15, wrap: 16, onClick: resetPanels }));
-    menu.appendChild(vrButton("Save layout", { pos: `0.44 ${row} 0.01`, w: 0.4, h: 0.15, wrap: 18, onClick: saveLayout }));
-
+    const row = y - 0.53;
+    menu.appendChild(vrButton("Recenter", { pos: `-0.55 ${row} 0.01`, w: 0.44, h: 0.14, wrap: 16, onClick: recenter }));
+    menu.appendChild(vrButton("Rearrange", { pos: `0 ${row} 0.01`, w: 0.44, h: 0.14, wrap: 16, onClick: resetPanels }));
+    menu.appendChild(vrButton("Save layout", { pos: `0.55 ${row} 0.01`, w: 0.44, h: 0.14, wrap: 18, onClick: saveLayout }));
     menu.appendChild(vrButton("Environment", {
-      id: "vrEnvBtn", pos: `0 ${row - 0.19} 0.01`, w: 0.62, h: 0.14, wrap: 20, onClick: toggleEnvironment,
+      id: "vrEnvBtn", pos: `0 ${row - 0.17} 0.01`, w: 0.62, h: 0.13, wrap: 20, onClick: toggleEnvironment,
     }));
     return menu;
+  }
+
+  /** Board readiness, painted from the slave's ~1 Hz vision_status. */
+  let lastVisionStatus = null;
+  function paintReadiness() {
+    if (!sceneActive()) return;
+    const s = lastVisionStatus;
+    const put = (id, value, state) => {
+      const el = document.getElementById(id);
+      if (!el) return;
+      setText(el, value);
+      el.setAttribute("text", "color", state === "ok" ? C.ok : state === "bad" ? C.danger : C.muted);
+    };
+    if (!s) {
+      put("vrChkBoard", "idle", "");
+      put("vrChkRings", "idle", "");
+      put("vrChkReady", "press Scan board", "");
+      return;
+    }
+    const side = s.ringsRight >= s.ringsLeft ? "right" : "left";
+    const seen = Math.max(s.ringsLeft, s.ringsRight);
+    put("vrChkBoard", s.calibrated ? "OK" : "NOT FOUND", s.calibrated ? "ok" : "bad");
+    put("vrChkRings", `${seen}/${s.nRings} ${side}`, seen >= s.nRings ? "ok" : "bad");
+    put("vrChkReady", s.ready ? "YES" : "NO", s.ready ? "ok" : "bad");
   }
 
   function selectTask(id) {
@@ -449,39 +537,62 @@
   /* ------------------------------------------------------------------ *
    * HUD (session running)
    * ------------------------------------------------------------------ */
+  // The 2D run view, one for one: clock, ring pips, the five live counters and the
+  // event feed. The operator in the headset sees exactly what the evaluator sees.
+  const LIVE_COUNTERS = [
+    { key: "transfers", label: "RINGS", color: C.text },
+    { key: "validTransfers", label: "VALID", color: C.ok },
+    { key: "handoffs", label: "HANDOFFS", color: C.text },
+    { key: "drops", label: "DROPS", color: C.warn },
+    { key: "errors", label: "ERRORS", color: C.danger },
+  ];
+
   function buildHud() {
     const hud = document.createElement("a-entity");
     hud.setAttribute("id", "vrHud");
-    hud.setAttribute("position", "0 -0.72 -1.5");
+    hud.setAttribute("position", "0 -0.62 -1.45");
     hud.setAttribute("visible", String(App.sessionApi.isActive()));
 
-    hud.appendChild(plane(1.44, 0.46, C.line, { pos: "0 0 -0.012", opacity: 0.85 }));
-    hud.appendChild(plane(1.42, 0.44, C.surface, { pos: "0 0 -0.008", opacity: 0.95 }));
-    hud.appendChild(plane(0.05, 0.44, C.accent, { pos: "-0.685 0 -0.006" }));
+    hud.appendChild(plane(2.04, 1.04, C.line, { pos: "0 0 -0.012", opacity: 0.85 }));
+    hud.appendChild(plane(2.02, 1.02, C.surface, { pos: "0 0 -0.008", opacity: 0.95 }));
+    hud.appendChild(plane(0.05, 1.02, C.accent, { pos: "-0.985 0 -0.006" }));
 
-    hud.appendChild(label("—", { id: "vrHudTask", w: 2.4, color: C.accent, pos: "-0.34 0.15 0.01", align: "left" }));
-    hud.appendChild(label("0:00", { id: "vrHudTimer", w: 3.4, color: C.text, pos: "-0.5 0.02 0.01", align: "left" }));
-    hud.appendChild(label("Transfers 0 · Errors 0", {
-      id: "vrHudCounts", w: 2.2, color: C.muted, pos: "-0.1 -0.02 0.01", align: "left", wrap: 40,
-    }));
+    hud.appendChild(label("REC", { w: 3.6, color: C.danger, align: "left", pos: "-0.92 0.41 0.01" }));
+    hud.appendChild(label("—", { id: "vrHudTask", w: 2.6, color: C.accent, align: "left", pos: "-0.78 0.41 0.01" }));
+    hud.appendChild(label("—", { id: "vrHudOperator", w: 3.4, color: C.muted, align: "left", pos: "-0.1 0.41 0.01" }));
+    hud.appendChild(label("0:00", { id: "vrHudTimer", w: 3.0, color: C.text, align: "right", pos: "0.92 0.41 0.01" }));
 
-    // Ring progress: one pip per ring, exactly like the 2D live panel.
     const pips = document.createElement("a-entity");
     pips.setAttribute("id", "vrPips");
-    pips.setAttribute("position", "-0.52 -0.15 0.01");
+    pips.setAttribute("position", "-0.9 0.27 0.01");
     const rings = (App.taskById(state.selectedTask) || {}).rings || 6;
     for (let i = 0; i < rings; i++) {
-      pips.appendChild(plane(0.05, 0.05, C.line, { pos: `${i * 0.068} 0 0`, id: `vrPip-${i}` }));
+      pips.appendChild(plane(0.055, 0.055, C.line, { pos: `${i * 0.075} 0 0`, id: `vrPip-${i}` }));
     }
     hud.appendChild(pips);
 
-    const fin = vrButton("FINISH", {
-      id: "vrFinishBtn", pos: "0.5 0.09 0.01", w: 0.36, h: 0.16, wrap: 12,
-      color: "#5c1f22", edge: C.danger, onClick: finishFromVR,
+    LIVE_COUNTERS.forEach((c, i) => {
+      const x = -0.78 + i * 0.35;
+      hud.appendChild(label("0", {
+        id: `vrLive-${c.key}`, w: 3.2, color: c.color, pos: `${x} 0.09 0.01`,
+      }));
+      hud.appendChild(label(c.label, { w: 4.4, color: C.muted, pos: `${x} -0.02 0.01` }));
     });
-    hud.appendChild(fin);
+
+    hud.appendChild(label("LIVE EVENTS", { w: 4.4, color: C.accent, align: "left", pos: "-0.92 -0.16 0.01" }));
+    for (let i = 0; i < 3; i++) {
+      hud.appendChild(label("", {
+        id: `vrEvent-${i}`, w: 3.4, color: C.muted, align: "left", wrap: 52,
+        pos: `-0.92 ${-0.26 - i * 0.09} 0.01`,
+      }));
+    }
+
+    hud.appendChild(vrButton("FINISH", {
+      id: "vrFinishBtn", pos: "0.72 -0.26 0.01", w: 0.44, h: 0.17, wrap: 12,
+      color: "#5c1f22", edge: C.danger, onClick: finishFromVR,
+    }));
     hud.appendChild(vrButton("Abort", {
-      pos: "0.5 -0.1 0.01", w: 0.36, h: 0.13, wrap: 14, onClick: abortFromVR,
+      pos: "0.72 -0.45 0.01", w: 0.44, h: 0.13, wrap: 14, onClick: abortFromVR,
     }));
     return hud;
   }
@@ -494,6 +605,31 @@
       const col = i < valid ? C.ok : i < done ? C.warn : C.line;
       pip.setAttribute("material", "color", col);
     });
+  }
+
+  function paintCounters(d) {
+    LIVE_COUNTERS.forEach((c) => {
+      const el = document.getElementById(`vrLive-${c.key}`);
+      if (el && d[c.key] !== undefined && d[c.key] !== null) setText(el, String(d[c.key]));
+    });
+  }
+
+  /* Event feed derived from the counters, matching the 2D list line for line
+     (the raw event log only arrives with the final metrics). */
+  const events = [];
+  function pushEvent(msg, color) {
+    events.unshift({ msg, color, t: Date.now() });
+    while (events.length > 3) events.pop();
+    events.forEach((e, i) => {
+      const el = document.getElementById(`vrEvent-${i}`);
+      if (!el) return;
+      setText(el, e.msg);
+      el.setAttribute("text", "color", e.color || C.muted);
+    });
+  }
+  function clearEvents() {
+    events.length = 0;
+    for (let i = 0; i < 3; i++) setText(document.getElementById(`vrEvent-${i}`), i === 0 ? "waiting for the first ring…" : "");
   }
 
   /* ------------------------------------------------------------------ *
@@ -963,13 +1099,18 @@
       loadLayout();
       applyAllAspects();
       refreshMenuStatus();
+      paintReadiness();
+      resumeVideos();
       selectTask(state.selectedTask);
     }, { once: true });
 
     // THE anchoring fix: on entering immersive mode the head pose is finally
     // known, so snap the console to it. Without this everything sits at the
     // height the desktop preview assumed and falls out of view in the headset.
-    scene.addEventListener("enter-vr", () => setTimeout(anchorConsole, 120));
+    scene.addEventListener("enter-vr", () => {
+      resumeVideos();
+      setTimeout(anchorConsole, 120);
+    });
     scene.addEventListener("exit-vr", () => {
       const r = root();
       if (r) { r.object3D.position.set(0, 1.6, 0); r.object3D.rotation.set(0, 0, 0); }
@@ -1048,8 +1189,21 @@
     if (hud) hud.setAttribute("visible", v);
     if (v) {
       const s = App.sessionApi.get();
-      if (s) setText(document.getElementById("vrHudTask"), s.taskLabel);
+      if (s) {
+        setText(document.getElementById("vrHudTask"), s.taskLabel.toUpperCase());
+        setText(document.getElementById("vrHudOperator"), s.operator);
+      }
     }
+  }
+
+  /* Some browsers suspend a <video> that is not being composited, and entering
+     immersive mode takes the 2D page off screen. Nudging each element back into
+     play costs nothing and rules out a whole class of "black panel". */
+  function resumeVideos() {
+    channels().forEach((n) => {
+      const v = document.getElementById(`video-${n}`);
+      if (v && v.paused) v.play().catch(() => {});
+    });
   }
 
   /* ------------------------------------------------------------------ *
@@ -1058,9 +1212,11 @@
   App.bus.on("session-state", (st) => {
     if (!sceneActive()) return;
     if (st === "active") {
-      state.lastCounts = { transfers: 0, errors: 0 };
+      state.lastCounts = { transfers: 0, errors: 0, handoffs: 0, drops: 0 };
       hideResults(); showMenu(false); showHud(true);
       paintPips({});
+      paintCounters({ transfers: 0, validTransfers: 0, handoffs: 0, drops: 0, errors: 0 });
+      clearEvents();
     } else {
       showHud(false);
     }
@@ -1073,16 +1229,24 @@
 
   App.bus.on("metrics-live", (d) => {
     if (!sceneActive() || !d) return;
-    setText(document.getElementById("vrHudCounts"),
-      `Transfers ${d.transfers ?? 0} (${d.validTransfers ?? 0} valid) · Errors ${d.errors ?? 0}`);
+    paintCounters(d);
     paintPips(d);
-    if ((d.transfers ?? 0) > state.lastCounts.transfers) {
+    const prev = state.lastCounts;
+    if ((d.transfers ?? 0) > prev.transfers) {
       beep(880, 0.1);
-      vrToast(`Transfer ${d.transfers}`, C.ok);
+      pushEvent(`Ring ${d.transfers} placed`, C.ok);
+      vrToast(`Ring ${d.transfers} placed`, C.ok);
     }
-    if ((d.errors ?? 0) > state.lastCounts.errors) { SFX.error(); vrToast("Error", C.danger); }
-    state.lastCounts = { transfers: d.transfers ?? 0, errors: d.errors ?? 0 };
+    if ((d.handoffs ?? 0) > (prev.handoffs ?? 0)) pushEvent("Handed over between arms", C.muted);
+    if ((d.drops ?? 0) > (prev.drops ?? 0)) pushEvent("Ring dropped", C.warn);
+    if ((d.errors ?? 0) > prev.errors) { SFX.error(); vrToast("Error", C.danger); }
+    state.lastCounts = {
+      transfers: d.transfers ?? 0, errors: d.errors ?? 0,
+      handoffs: d.handoffs ?? 0, drops: d.drops ?? 0,
+    };
   });
+
+  App.bus.on("vision-status", (d) => { lastVisionStatus = d; paintReadiness(); });
 
   // The run ended (Finish, Abort, or every ring placed): confirm it immediately.
   App.bus.on("open-session", (id) => {
@@ -1165,6 +1329,11 @@
     if (ov) ov.classList.remove("hidden");
     selectTask(state.selectedTask);
     refreshMenuStatus();
+    paintReadiness();
+    resumeVideos();
+    // If a run is already going (started from the desktop console), drop straight
+    // into the HUD instead of showing the setup menu.
+    if (App.sessionApi.isActive()) { showMenu(false); showHud(true); }
   }
   function exitOculus() {
     const ov = document.getElementById("oculusOverlay");
