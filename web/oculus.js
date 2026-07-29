@@ -1,27 +1,51 @@
 // ============================================================================
-//  oculus.js — Modo Oculus (WebXR / A-Frame) como ENTORNO DE OPERACIÓN
-//  Al entrar, el operador puede:
-//    1. Seleccionar la actividad (peg transfer, etc.) desde un menú flotante.
-//    2. Acomodar las cámaras (agarrar paneles con el gatillo; stick acerca/aleja).
-//    3. Pulsar «Iniciar» para arrancar la sesión (usa App.sessionApi).
-//  Durante la sesión se muestra un HUD con la tarea, el cronómetro y «Finalizar».
-//  Reutiliza los <video> que alimenta teleop.js (mismas transmisiones WebRTC).
+//  oculus.js — Oculus Mode (WebXR / A-Frame) as an OPERATING ENVIRONMENT
+//
+//  Everything the operator needs lives inside the headset: pick the task, start
+//  the run, watch the cameras, follow the live counters and read the final score
+//  without taking the headset off.
+//
+//  ANCHORING — the reason this file is built around #vrConsole:
+//  panels used to sit at fixed WORLD coordinates (y≈1.5). In immersive mode the
+//  headset reports floor-relative tracking, so the operator's eyes end up around
+//  their real height ON TOP of the camera offset, roughly a metre above where the
+//  layout assumed. Everything except the highest panel fell below the field of
+//  view — the arm cameras looked "missing" and the menu could not be aimed at.
+//  Now every element is a CHILD of #vrConsole, whose transform is snapped to the
+//  head pose on entering VR (and on Recenter). Local coordinates are relative to
+//  eye level, so the layout is correct at any height and facing any direction.
 // ============================================================================
 (function () {
   if (!window.AFRAME) {
-    console.warn("A-Frame no se cargo; el modo Oculus no estara disponible.");
+    console.warn("A-Frame did not load; Oculus Mode is unavailable.");
     return;
   }
 
-  const channels = () => (typeof ALL !== "undefined" ? ALL : ["left", "right", "general1", "general2"]);
-  const taskButtons = [];
-  let selectedTask = App.TASKS[0].id;
-  let lastCounts = { transfers: 0, errors: 0 };
-  let finishArmed = false, finishTimer = null;
-  let passthrough = false;
+  const channels = () => (typeof ALL !== "undefined" ? ALL : ["left", "right", "general1"]);
 
-  // --- Sonido de confirmacion (funcional, no decorativo): en VR el audio es el
-  //     canal mas fiable para confirmar acciones que no se sienten fisicamente. ---
+  /* Palette mirrored from the 2D console (style.css) so both look like one product. */
+  const C = {
+    bg: "#0c0f11", surface: "#121618", surfaceHi: "#1a2023", line: "#263034",
+    accent: "#4ec9c0", accentDim: "#2b6b66",
+    danger: "#e5484d", warn: "#d9a441", ok: "#4ec9c0",
+    text: "#e6edf3", muted: "#8b9599",
+  };
+
+  const state = {
+    selectedTask: App.TASKS[0].id,
+    lastCounts: { transfers: 0, errors: 0 },
+    finishArmed: false,
+    finishTimer: null,
+    envVisible: true,
+    pendingSessionId: null,
+  };
+
+  const sceneEl = () => document.querySelector("#oculusScene a-scene");
+  const sceneActive = () => !!sceneEl();
+  const root = () => document.getElementById("vrConsole");
+
+  /* --- Confirmation sounds: in VR audio is the most reliable feedback channel
+         for actions the operator cannot feel physically. --- */
   let audioCtx = null;
   function beep(freq = 660, dur = 0.08, type = "sine", gain = 0.15) {
     try {
@@ -37,12 +61,232 @@
     grab: () => beep(440, 0.06),
     start: () => { beep(523, 0.09); setTimeout(() => beep(784, 0.12), 90); },
     end: () => { beep(659, 0.09); setTimeout(() => beep(392, 0.14), 90); },
+    done: () => { beep(659, 0.1); setTimeout(() => beep(880, 0.1), 110); setTimeout(() => beep(1175, 0.18), 220); },
     error: () => beep(180, 0.18, "sawtooth", 0.18),
     estop: () => { beep(220, 0.2, "square", 0.2); setTimeout(() => beep(160, 0.25, "square", 0.2), 150); },
+    nope: () => beep(140, 0.12, "square", 0.12),
   };
 
-  // --- Persistencia del layout de paneles (por operador) ---
-  const layoutKey = () => "davinci_vr_layout_" + (localStorage.getItem("davinci_last_operator") || "default");
+  /* ------------------------------------------------------------------ *
+   * Small builders
+   * ------------------------------------------------------------------ */
+  const clean = (s) => String(s).normalize("NFD").replace(/[̀-ͯ]/g, "");
+
+  function plane(w, h, color, opts) {
+    opts = opts || {};
+    const p = document.createElement("a-plane");
+    p.setAttribute("width", w);
+    p.setAttribute("height", h);
+    p.setAttribute("material",
+      `shader: flat; color: ${color}; side: double; transparent: true; opacity: ${opts.opacity ?? 1}`);
+    if (opts.pos) p.setAttribute("position", opts.pos);
+    if (opts.id) p.setAttribute("id", opts.id);
+    if (opts.cls) p.classList.add(opts.cls);
+    return p;
+  }
+
+  function label(value, opts) {
+    opts = opts || {};
+    const e = document.createElement("a-entity");
+    e.setAttribute("text",
+      `value: ${clean(value)}; align: ${opts.align || "center"}; width: ${opts.w || 2}; ` +
+      `color: ${opts.color || C.text}; wrapCount: ${opts.wrap || 32}` +
+      (opts.baseline ? `; baseline: ${opts.baseline}` : ""));
+    if (opts.pos) e.setAttribute("position", opts.pos);
+    if (opts.id) e.setAttribute("id", opts.id);
+    return e;
+  }
+
+  function setText(el, value) {
+    if (el) el.setAttribute("text", "value", clean(value));
+  }
+
+  /** Button with a framed edge, hover highlight, press feedback and a disabled state. */
+  function vrButton(text, opts) {
+    opts = opts || {};
+    const w = opts.w || 1.2, hh = opts.h || 0.22;
+    const btn = document.createElement("a-entity");
+    btn.classList.add("clickable");
+    if (opts.pos) btn.setAttribute("position", opts.pos);
+    if (opts.id) btn.setAttribute("id", opts.id);
+
+    const face = plane(w, hh, opts.color || C.surfaceHi);
+    const edge = plane(w + 0.014, hh + 0.014, opts.edge || C.line, { pos: "0 0 -0.004" });
+    const txt = label(text, { w: w * 2.1, color: opts.textColor || C.text, wrap: opts.wrap || 22, pos: "0 0 0.012" });
+
+    btn.appendChild(edge); btn.appendChild(face); btn.appendChild(txt);
+    btn._face = face; btn._edge = edge; btn._text = txt;
+    btn._base = opts.color || C.surfaceHi;
+    btn._edgeBase = opts.edge || C.line;
+    btn._enabled = opts.enabled !== false;
+
+    const paint = (c, e) => {
+      face.setAttribute("material", "color", c);
+      edge.setAttribute("material", "color", e);
+    };
+    if (!btn._enabled) {
+      paint(C.surface, C.line);
+      txt.setAttribute("text", "color", C.muted);
+    }
+
+    btn.addEventListener("mouseenter", () => {
+      if (btn._enabled) paint(opts.hover || C.accentDim, C.accent);
+    });
+    btn.addEventListener("mouseleave", () => {
+      if (btn._enabled) paint(btn._base, btn._edgeBase);
+    });
+    btn.addEventListener("click", () => {
+      if (!btn._enabled) { SFX.nope(); App.toast && App.toast("Not available yet.", "warn"); return; }
+      SFX.click();
+      // Press feedback: a short inward nudge, so a pinch feels acknowledged.
+      btn.object3D.scale.set(0.94, 0.94, 1);
+      setTimeout(() => btn.object3D && btn.object3D.scale.set(1, 1, 1), 110);
+      if (opts.onClick) opts.onClick();
+    });
+
+    btn._setLabel = (s) => setText(txt, s);
+    btn._setColor = (c, e) => { btn._base = c; btn._edgeBase = e || btn._edgeBase; paint(btn._base, btn._edgeBase); };
+    btn._setEnabled = (on) => {
+      btn._enabled = on;
+      paint(on ? btn._base : C.surface, on ? btn._edgeBase : C.line);
+      txt.setAttribute("text", "color", on ? (opts.textColor || C.text) : C.muted);
+    };
+    return btn;
+  }
+
+  /** Horizontal bar (0..1) used for the metric read-out in the results card. */
+  function meter(value, opts) {
+    opts = opts || {};
+    const w = opts.w || 0.62, hh = 0.045;
+    const g = document.createElement("a-entity");
+    if (opts.pos) g.setAttribute("position", opts.pos);
+    const track = plane(w, hh, C.line, { opacity: 0.5 });
+    const v = Math.max(0, Math.min(1, value || 0));
+    const fill = plane(Math.max(w * v, 0.002), hh, opts.color || C.accent, { pos: "0 0 0.004" });
+    // Fill grows from the left edge instead of from the centre.
+    fill.setAttribute("position", `${-w / 2 + (w * v) / 2} 0 0.004`);
+    g.appendChild(track); g.appendChild(fill);
+    return g;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Camera panels
+   * ------------------------------------------------------------------ */
+  // Local layout, RELATIVE TO EYE LEVEL (the console root sits at the operator's
+  // head). Wrist views flank the centre at eye height; the top view — the camera
+  // the scoring runs on — sits above them, like the console's 2D layout.
+  const LAYOUT = {
+    left:     { pos: "-1.22 -0.18 -1.95", rot: "0 20 0",  h: 0.72 },
+    right:    { pos: "1.22 -0.18 -1.95",  rot: "0 -20 0", h: 0.72 },
+    general1: { pos: "0 0.58 -2.15",      rot: "0 -2 0",  h: 0.92 },
+  };
+  function layoutFor(name, i, n) {
+    if (LAYOUT[name]) return LAYOUT[name];
+    const x = (i - (n - 1) / 2) * 1.9;
+    return { pos: `${x.toFixed(2)} -0.1 -2.0`, rot: `0 ${(-(i - (n - 1) / 2) * 22).toFixed(0)} 0`, h: 0.72 };
+  }
+
+  /* Live video texture. Rebinds whenever the stream (re)starts, so a camera that
+     connects after the scene was built still shows up — and a panel is never left
+     silently black: the NO SIGNAL placeholder stays until real frames arrive. */
+  AFRAME.registerComponent("stream-screen", {
+    schema: { src: { type: "string" }, channel: { type: "string" } },
+    init: function () {
+      this.video = document.querySelector(this.data.src);
+      this.bound = false;
+      this.apply = this.apply.bind(this);
+      if (this.el.getObject3D("mesh")) this.apply();
+      else this.el.addEventListener("object3dset", this.apply);
+      if (this.video) {
+        ["loadedmetadata", "playing", "canplay", "resize"].forEach((ev) =>
+          this.video.addEventListener(ev, this.apply));
+      }
+    },
+    apply: function () {
+      const mesh = this.el.getObject3D("mesh");
+      if (!mesh || !this.video) return;
+      const tex = new THREE.VideoTexture(this.video);
+      tex.minFilter = THREE.LinearFilter;
+      tex.magFilter = THREE.LinearFilter;
+      if ("colorSpace" in tex) tex.colorSpace = THREE.SRGBColorSpace;
+      mesh.material = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
+      this.bound = true;
+    },
+    tick: function () {
+      // Throttled by A-Frame to every frame; the check is trivial.
+      const live = !!(this.video && this.video.readyState >= 2 && this.video.videoWidth > 0);
+      if (live === this._live) return;
+      this._live = live;
+      const ph = document.getElementById(`vrnosig-${this.data.channel}`);
+      if (ph) ph.setAttribute("visible", !live);
+      if (live && !this.bound) this.apply();
+      const dot = document.getElementById(`vrdot-${this.data.channel}`);
+      if (dot) dot.setAttribute("material", "color", live ? C.ok : C.warn);
+    },
+    remove: function () {
+      if (this.video) ["loadedmetadata", "playing", "canplay", "resize"].forEach((ev) =>
+        this.video.removeEventListener(ev, this.apply));
+    },
+  });
+
+  function buildPanel(name, i, n) {
+    const lay = layoutFor(name, i, n);
+    const hgt = lay.h, wid = hgt * (16 / 9);
+
+    const g = document.createElement("a-entity");
+    g.setAttribute("id", `vr-${name}`);
+    g.classList.add("grabbable");
+    g.setAttribute("position", lay.pos);
+    g.setAttribute("rotation", lay.rot);
+    g._panelH = hgt;
+
+    // Bezel + inner frame: gives the panel an edge so it reads as a screen
+    // instead of a floating rectangle of video.
+    const bezel = plane(wid + 0.05, hgt + 0.13, C.surface, { pos: "0 -0.03 -0.012", id: `vrbezel-${name}` });
+    const edge = plane(wid + 0.062, hgt + 0.142, C.line, { pos: "0 -0.03 -0.016", id: `vredge-${name}` });
+    const screen = plane(wid, hgt, "#000", { id: `vrscreen-${name}` });
+    screen.setAttribute("stream-screen", `src: #video-${name}; channel: ${name}`);
+
+    const tag = label(App.label(name).toUpperCase(), {
+      w: 2.4, color: C.muted, pos: `${-wid / 2 + 0.17} ${hgt / 2 + 0.045} 0.01`, align: "left",
+    });
+    const dot = plane(0.028, 0.028, C.warn, { pos: `${-wid / 2 + 0.055} ${hgt / 2 + 0.045} 0.01`, id: `vrdot-${name}` });
+    const nosig = label("NO SIGNAL", {
+      w: 2.2, color: C.muted, pos: "0 0 0.01", id: `vrnosig-${name}`,
+    });
+
+    g.appendChild(edge); g.appendChild(bezel); g.appendChild(screen);
+    g.appendChild(dot); g.appendChild(tag); g.appendChild(nosig);
+    return g;
+  }
+
+  /** Keep the panel at the video's real aspect so the image is never stretched. */
+  function applyAspect(name, w, hh) {
+    const g = document.getElementById(`vr-${name}`);
+    if (!g || !w || !hh) return;
+    const H = g._panelH || 0.72, W = H * (w / hh);
+    const set = (id, ww, hhh) => {
+      const el = document.getElementById(id);
+      if (el) { el.setAttribute("width", ww); if (hhh) el.setAttribute("height", hhh); }
+    };
+    set(`vrscreen-${name}`, W, H);
+    set(`vrbezel-${name}`, W + 0.05, H + 0.13);
+    set(`vredge-${name}`, W + 0.062, H + 0.142);
+  }
+  function applyAllAspects() {
+    channels().forEach((name) => {
+      const v = document.getElementById(`video-${name}`);
+      if (v && v.videoWidth) applyAspect(name, v.videoWidth, v.videoHeight);
+    });
+  }
+  App.bus.on("video-ready", ({ name, w, h }) => applyAspect(name, w, h));
+
+  /* ------------------------------------------------------------------ *
+   * Layout persistence (per operator, relative to the console root)
+   * ------------------------------------------------------------------ */
+  // v2: the previous format stored WORLD transforms, which broke as soon as the
+  // operator's height or facing changed. Local-to-root transforms travel fine.
+  const layoutKey = () => "davinci_vr_layout_v2_" + (localStorage.getItem("davinci_last_operator") || "default");
   function saveLayout() {
     const data = {};
     channels().forEach((name) => {
@@ -53,81 +297,356 @@
     });
     localStorage.setItem(layoutKey(), JSON.stringify(data));
     App.toast("Camera layout saved.", "ok");
-    SFX.click();
   }
   function loadLayout() {
     let data;
     try { data = JSON.parse(localStorage.getItem(layoutKey())); } catch { return false; }
     if (!data) return false;
-    const sceneEl = document.querySelector("#oculusScene a-scene");
+    const r = root();
     channels().forEach((name) => {
       const p = document.getElementById(`vr-${name}`);
       const d = data[name];
       if (!p || !d) return;
-      if (sceneEl) sceneEl.object3D.attach(p.object3D);
+      if (r) r.object3D.attach(p.object3D);
       p.object3D.position.fromArray(d.p);
       p.object3D.quaternion.fromArray(d.q);
       p.object3D.scale.set(d.s, d.s, d.s);
     });
     return true;
   }
-
-  // Layout por defecto de los paneles de cámara (arco frente al usuario).
-  const DEFAULT_LAYOUT = {
-    left:     { pos: "-1.75 1.5 -2.8", rot: "0 22 0" },
-    right:    { pos: "1.75 1.5 -2.8",  rot: "0 -22 0" },
-    // Cenital centrada sobre los dos paneles de brazo (antes iba desplazada a la izquierda
-    // para dejar sitio a la lateral, que ya no existe).
-    general1: { pos: "0 2.6 -3.2", rot: "0 0 0" },
-  };
-  function layoutFor(name, i, n) {
-    if (DEFAULT_LAYOUT[name]) return DEFAULT_LAYOUT[name];
-    const x = (i - (n - 1) / 2) * 2.0;
-    return { pos: `${x.toFixed(2)} 1.6 -3`, rot: `0 ${(-(i - (n - 1) / 2) * 24).toFixed(0)} 0` };
+  function resetPanels() {
+    const r = root();
+    const names = channels();
+    names.forEach((name, i) => {
+      const p = document.getElementById(`vr-${name}`);
+      if (!p) return;
+      if (r) r.object3D.attach(p.object3D);
+      const lay = layoutFor(name, i, names.length);
+      p.setAttribute("position", lay.pos);
+      p.setAttribute("rotation", lay.rot);
+      p.object3D.scale.set(1, 1, 1);
+    });
+    App.toast("Panels rearranged.");
   }
 
-  // Texturas del entorno (canvas -> dataURL; se referencian por id en a-assets).
-  function gridTexture() {
-    const c = document.createElement("canvas"); c.width = c.height = 256;
-    const g = c.getContext("2d");
-    g.fillStyle = "#0c1017"; g.fillRect(0, 0, 256, 256);
-    g.strokeStyle = "rgba(80,120,180,0.22)"; g.lineWidth = 2;
-    g.strokeRect(1, 1, 254, 254);
-    g.strokeStyle = "rgba(80,120,180,0.10)"; g.lineWidth = 1;
-    g.beginPath(); g.moveTo(128, 0); g.lineTo(128, 256); g.moveTo(0, 128); g.lineTo(256, 128); g.stroke();
-    return c.toDataURL();
+  /* ------------------------------------------------------------------ *
+   * Anchoring — the fix for "nothing is where I am looking"
+   * ------------------------------------------------------------------ */
+  function anchorConsole() {
+    const scene = sceneEl(), r = root();
+    if (!scene || !r || !scene.camera) return;
+    const pos = new THREE.Vector3(), dir = new THREE.Vector3();
+    scene.camera.getWorldPosition(pos);
+    scene.camera.getWorldDirection(dir);         // camera looks down its -Z
+    const yaw = Math.atan2(-dir.x, -dir.z);      // heading, ignoring pitch/roll
+    r.object3D.position.copy(pos);
+    r.object3D.rotation.set(0, yaw, 0);
   }
-  function skyTexture() {
-    const c = document.createElement("canvas"); c.width = 16; c.height = 256;
-    const g = c.getContext("2d");
-    const grad = g.createLinearGradient(0, 0, 0, 256);
-    grad.addColorStop(0, "#070a10"); grad.addColorStop(0.55, "#0d1522"); grad.addColorStop(1, "#132238");
-    g.fillStyle = grad; g.fillRect(0, 0, 16, 256);
-    return c.toDataURL();
+  function recenter() {
+    anchorConsole();
+    SFX.click();
+    App.toast("View recentred.");
   }
 
-  /* ---------------- Componentes A-Frame ---------------- */
+  /* ------------------------------------------------------------------ *
+   * Menu (idle)
+   * ------------------------------------------------------------------ */
+  const taskButtons = [];
 
-  // Textura de video EN VIVO sobre el panel.
-  AFRAME.registerComponent("stream-screen", {
-    schema: { src: { type: "string" } },
-    init: function () {
-      const videoEl = document.querySelector(this.data.src);
-      const apply = () => {
-        const mesh = this.el.getObject3D("mesh");
-        if (!mesh || !videoEl) return;
-        const tex = new THREE.VideoTexture(videoEl);
-        tex.minFilter = THREE.LinearFilter;
-        tex.magFilter = THREE.LinearFilter;
-        mesh.material = new THREE.MeshBasicMaterial({ map: tex, toneMapped: false });
-      };
-      if (this.el.getObject3D("mesh")) apply();
-      else this.el.addEventListener("object3dset", apply);
-    },
-  });
+  function buildMenu() {
+    const menu = document.createElement("a-entity");
+    menu.setAttribute("id", "vrMenu");
+    menu.setAttribute("position", "0 0.02 -1.45");
+    menu.setAttribute("visible", String(!App.sessionApi.isActive()));
 
-  // Interactor del control: gatillo = clic (.clickable) o agarre (.grabbable);
-  // stick mueve/escala lo agarrado; X/A reordena.
+    menu.appendChild(plane(1.52, 1.72, C.line, { pos: "0 0 -0.012", opacity: 0.9 }));
+    menu.appendChild(plane(1.5, 1.7, C.surface, { pos: "0 0 -0.008", opacity: 0.97 }));
+    menu.appendChild(plane(1.5, 0.055, C.accent, { pos: "0 0.822 -0.006" }));
+
+    menu.appendChild(label("NEW ASSESSMENT SESSION", {
+      w: 2.1, color: C.text, pos: "0 0.72 0.01",
+    }));
+    menu.appendChild(label(`Operator · ${localStorage.getItem("davinci_last_operator") || "Guest"}`, {
+      w: 1.7, color: C.muted, pos: "0 0.6 0.01", id: "vrMenuOperator",
+    }));
+
+    taskButtons.length = 0;
+    App.TASKS.forEach((t, i) => {
+      const b = vrButton(t.available ? t.label : `${t.label}  ·  coming soon`, {
+        pos: `0 ${0.42 - i * 0.2} 0.01`, w: 1.28, h: 0.17, wrap: 26,
+        enabled: !!t.available,
+        onClick: () => selectTask(t.id),
+      });
+      b.dataset.task = t.id;
+      b._available = !!t.available;
+      taskButtons.push(b);
+      menu.appendChild(b);
+    });
+
+    const yBase = 0.42 - App.TASKS.length * 0.2;
+
+    // Link readiness: tells the operator whether the run will actually be scored
+    // BEFORE they start, instead of finding out when the results come back empty.
+    menu.appendChild(label("—", {
+      w: 1.9, color: C.muted, pos: `0 ${yBase + 0.03} 0.01`, id: "vrMenuLink", wrap: 40,
+    }));
+
+    menu.appendChild(vrButton("START SESSION", {
+      id: "vrStartBtn", pos: `0 ${yBase - 0.13} 0.01`, w: 1.28, h: 0.22,
+      color: C.accentDim, edge: C.accent, onClick: startFromVR,
+    }));
+
+    const row = yBase - 0.36;
+    menu.appendChild(vrButton("Recenter", { pos: `-0.44 ${row} 0.01`, w: 0.4, h: 0.15, wrap: 16, onClick: recenter }));
+    menu.appendChild(vrButton("Rearrange", { pos: `0 ${row} 0.01`, w: 0.4, h: 0.15, wrap: 16, onClick: resetPanels }));
+    menu.appendChild(vrButton("Save layout", { pos: `0.44 ${row} 0.01`, w: 0.4, h: 0.15, wrap: 18, onClick: saveLayout }));
+
+    menu.appendChild(vrButton("Environment", {
+      id: "vrEnvBtn", pos: `0 ${row - 0.19} 0.01`, w: 0.62, h: 0.14, wrap: 20, onClick: toggleEnvironment,
+    }));
+    return menu;
+  }
+
+  function selectTask(id) {
+    const t = App.taskById(id);
+    if (!t || !t.available) return;
+    state.selectedTask = id;
+    taskButtons.forEach((b) => {
+      if (!b._available) return;
+      const on = b.dataset.task === id;
+      b._setColor(on ? C.accentDim : C.surfaceHi, on ? C.accent : C.line);
+    });
+  }
+
+  function toggleEnvironment() {
+    state.envVisible = !state.envVisible;
+    ["vrEnvFloor", "vrEnvSky", "vrEnvHorizon"].forEach((id) => {
+      const el = document.getElementById(id);
+      if (el) el.setAttribute("visible", state.envVisible);
+    });
+    App.toast(state.envVisible ? "Environment visible." : "Environment hidden.");
+  }
+
+  /** Reflects link + camera readiness in the menu, so START is an informed decision. */
+  function refreshMenuStatus() {
+    const el = document.getElementById("vrMenuLink");
+    if (!el) return;
+    const live = channels().filter((n) => {
+      const v = document.getElementById(`video-${n}`);
+      return v && v.readyState >= 2 && v.videoWidth > 0;
+    });
+    const linked = App.status.connection === "connected";
+    const txt = linked
+      ? `Link OK · ${live.length}/${channels().length} cameras live`
+      : "NOT CONNECTED — press Connect on the desktop console first";
+    setText(el, txt);
+    el.setAttribute("text", "color", linked && live.length === channels().length ? C.ok
+      : linked ? C.warn : C.danger);
+    const op = document.getElementById("vrMenuOperator");
+    if (op) setText(op, `Operator · ${localStorage.getItem("davinci_last_operator") || "Guest"}`);
+  }
+
+  /* ------------------------------------------------------------------ *
+   * HUD (session running)
+   * ------------------------------------------------------------------ */
+  function buildHud() {
+    const hud = document.createElement("a-entity");
+    hud.setAttribute("id", "vrHud");
+    hud.setAttribute("position", "0 -0.72 -1.5");
+    hud.setAttribute("visible", String(App.sessionApi.isActive()));
+
+    hud.appendChild(plane(1.44, 0.46, C.line, { pos: "0 0 -0.012", opacity: 0.85 }));
+    hud.appendChild(plane(1.42, 0.44, C.surface, { pos: "0 0 -0.008", opacity: 0.95 }));
+    hud.appendChild(plane(0.05, 0.44, C.accent, { pos: "-0.685 0 -0.006" }));
+
+    hud.appendChild(label("—", { id: "vrHudTask", w: 2.4, color: C.accent, pos: "-0.34 0.15 0.01", align: "left" }));
+    hud.appendChild(label("0:00", { id: "vrHudTimer", w: 3.4, color: C.text, pos: "-0.5 0.02 0.01", align: "left" }));
+    hud.appendChild(label("Transfers 0 · Errors 0", {
+      id: "vrHudCounts", w: 2.2, color: C.muted, pos: "-0.1 -0.02 0.01", align: "left", wrap: 40,
+    }));
+
+    // Ring progress: one pip per ring, exactly like the 2D live panel.
+    const pips = document.createElement("a-entity");
+    pips.setAttribute("id", "vrPips");
+    pips.setAttribute("position", "-0.52 -0.15 0.01");
+    const rings = (App.taskById(state.selectedTask) || {}).rings || 6;
+    for (let i = 0; i < rings; i++) {
+      pips.appendChild(plane(0.05, 0.05, C.line, { pos: `${i * 0.068} 0 0`, id: `vrPip-${i}` }));
+    }
+    hud.appendChild(pips);
+
+    const fin = vrButton("FINISH", {
+      id: "vrFinishBtn", pos: "0.5 0.09 0.01", w: 0.36, h: 0.16, wrap: 12,
+      color: "#5c1f22", edge: C.danger, onClick: finishFromVR,
+    });
+    hud.appendChild(fin);
+    hud.appendChild(vrButton("Abort", {
+      pos: "0.5 -0.1 0.01", w: 0.36, h: 0.13, wrap: 14, onClick: abortFromVR,
+    }));
+    return hud;
+  }
+
+  function paintPips(d) {
+    const done = d.transfers || 0, valid = d.validTransfers || 0;
+    const host = document.getElementById("vrPips");
+    if (!host) return;
+    [...host.children].forEach((pip, i) => {
+      const col = i < valid ? C.ok : i < done ? C.warn : C.line;
+      pip.setAttribute("material", "color", col);
+    });
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Completion card + results
+   * ------------------------------------------------------------------ */
+  function buildResults() {
+    const r = document.createElement("a-entity");
+    r.setAttribute("id", "vrResults");
+    r.setAttribute("position", "0 0.05 -1.5");
+    r.setAttribute("visible", "false");
+
+    r.appendChild(plane(1.62, 1.56, C.line, { pos: "0 0 -0.012", opacity: 0.92 }));
+    r.appendChild(plane(1.6, 1.54, C.surface, { pos: "0 0 -0.008", opacity: 0.98 }));
+    r.appendChild(plane(1.6, 0.06, C.ok, { pos: "0 0.74 -0.006", id: "vrResAccent" }));
+
+    r.appendChild(label("TASK COMPLETE", { id: "vrResTitle", w: 2.2, color: C.text, pos: "0 0.63 0.01" }));
+    r.appendChild(label("—", { id: "vrResSub", w: 1.9, color: C.muted, pos: "0 0.53 0.01", wrap: 42 }));
+
+    // Score block
+    r.appendChild(label("—", { id: "vrResScore", w: 5.2, color: C.accent, pos: "-0.44 0.33 0.01" }));
+    r.appendChild(label("SCORE / 100", { w: 2.6, color: C.muted, pos: "-0.44 0.18 0.01" }));
+    r.appendChild(label("—", { id: "vrResLevel", w: 2.2, color: C.text, pos: "0.34 0.33 0.01" }));
+    r.appendChild(label("LEVEL", { w: 2.6, color: C.muted, pos: "0.34 0.18 0.01" }));
+
+    // Metric meters
+    const rows = [
+      { key: "economyOfMotion", label: "Economy" },
+      { key: "smoothness", label: "Smoothness" },
+      { key: "bimanualSync", label: "Bimanual" },
+    ];
+    rows.forEach((row, i) => {
+      const y = 0.02 - i * 0.15;
+      r.appendChild(label(row.label, { w: 2.6, color: C.muted, pos: `-0.62 ${y} 0.01`, align: "left" }));
+      r.appendChild(label("—", { id: `vrRes-${row.key}`, w: 2.6, color: C.text, pos: `0.62 ${y} 0.01`, align: "right" }));
+      const m = document.createElement("a-entity");
+      m.setAttribute("id", `vrMeter-${row.key}`);
+      m.setAttribute("position", `0.05 ${y - 0.055} 0.01`);
+      r.appendChild(m);
+    });
+
+    r.appendChild(label("—", { id: "vrResErrors", w: 2.1, color: C.muted, pos: "0 -0.46 0.01", wrap: 44 }));
+
+    r.appendChild(vrButton("New session", {
+      pos: "-0.36 -0.64 0.01", w: 0.62, h: 0.2, color: C.accentDim, edge: C.accent,
+      onClick: () => { hideResults(); showMenu(true); },
+    }));
+    r.appendChild(vrButton("Close", {
+      pos: "0.36 -0.64 0.01", w: 0.62, h: 0.2,
+      onClick: () => { hideResults(); showMenu(true); },
+    }));
+    return r;
+  }
+
+  function hideResults() {
+    const r = document.getElementById("vrResults");
+    if (r) r.setAttribute("visible", false);
+  }
+
+  /** Immediate confirmation the run ended — the metrics arrive a moment later. */
+  function showCompletion(sess) {
+    if (!sceneActive() || !sess) return;
+    const done = sess.status === "completed";
+    setText(document.getElementById("vrResTitle"), done ? "TASK COMPLETE" : "SESSION ABORTED");
+    const accent = document.getElementById("vrResAccent");
+    if (accent) accent.setAttribute("material", "color", done ? C.ok : C.warn);
+    setText(document.getElementById("vrResSub"),
+      `${sess.taskLabel} · ${App.fmtDur(sess.durationMs)} · scoring…`);
+    ["vrResScore", "vrResLevel", "vrResErrors"].forEach((id) => setText(document.getElementById(id), "—"));
+    ["economyOfMotion", "smoothness", "bimanualSync"].forEach((k) => {
+      setText(document.getElementById(`vrRes-${k}`), "—");
+      const host = document.getElementById(`vrMeter-${k}`);
+      if (host) host.innerHTML = "";
+    });
+    const r = document.getElementById("vrResults");
+    if (r) r.setAttribute("visible", true);
+    showMenu(false); showHud(false);
+    if (done) SFX.done(); else SFX.end();
+    vrToast(done ? "Task complete" : "Session aborted", done ? C.ok : C.warn, 2600);
+  }
+
+  function fillResults(d) {
+    if (!sceneActive() || !d) return;
+    const m = d.metrics || {}, sc = d.score || {};
+    const lvl = App.scoreLevel(sc.total);
+    setText(document.getElementById("vrResScore"), sc.total == null ? "—" : String(sc.total));
+    setText(document.getElementById("vrResLevel"), lvl.label);
+    const handoffs = m.handoffs;
+    const sub = [
+      `${m.validTransfers ?? d.validTransfers ?? 0}/${d.transfers ?? m.transfers ?? 0} valid transfers`,
+      m.completionTimeSec != null ? `${m.completionTimeSec}s` : null,
+      handoffs != null ? `${handoffs} handoff${handoffs === 1 ? "" : "s"}` : null,
+    ].filter(Boolean).join("  ·  ");
+    setText(document.getElementById("vrResSub"), sub);
+
+    [
+      { key: "economyOfMotion", max: 100 },
+      { key: "smoothness", max: 100 },
+      { key: "bimanualSync", max: 100 },
+    ].forEach(({ key, max }) => {
+      const v = m[key];
+      setText(document.getElementById(`vrRes-${key}`), v == null ? "—" : `${v}`);
+      const host = document.getElementById(`vrMeter-${key}`);
+      if (!host) return;
+      host.innerHTML = "";
+      const frac = v == null ? 0 : v / max;
+      const col = frac >= 0.8 ? C.ok : frac >= 0.6 ? C.warn : C.danger;
+      host.appendChild(meter(frac, { w: 1.24, color: col }));
+    });
+
+    const n = (v, one, many) => `${v} ${v === 1 ? one : many}`;
+    const errs = [
+      m.drops != null ? n(m.drops, "drop", "drops") : null,
+      m.regrasps != null ? n(m.regrasps, "re-grasp", "re-grasps") : null,
+      m.noHandoff != null ? `${m.noHandoff} without handoff` : null,
+    ].filter(Boolean).join("  ·  ");
+    setText(document.getElementById("vrResErrors"), errs || "No errors recorded");
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Camera-anchored toolbar (E-STOP always within reach)
+   * ------------------------------------------------------------------ */
+  function buildCamToolbar() {
+    const bar = document.createElement("a-entity");
+    bar.setAttribute("id", "vrToolbar");
+    bar.setAttribute("position", "0 -0.34 -0.78");
+
+    const estop = vrButton("STOP", {
+      id: "vrEstop", pos: "0 0 0", w: 0.28, h: 0.13, wrap: 10,
+      color: "#5c1f22", edge: C.danger, onClick: () => App.safety.toggleEstop(),
+    });
+    bar.appendChild(estop);
+    bar.appendChild(vrButton("Recenter", { pos: "0.36 0 0", w: 0.34, h: 0.11, wrap: 14, onClick: recenter }));
+    bar.appendChild(vrButton("Menu", { pos: "-0.36 0 0", w: 0.34, h: 0.11, wrap: 12, onClick: () => {
+      hideResults();
+      if (!App.sessionApi.isActive()) { showMenu(true); anchorConsole(); }
+    } }));
+
+    bar.appendChild(label("RTT --", { id: "vrRtt", w: 2.4, color: C.ok, pos: "0 0.12 0" }));
+    return bar;
+  }
+
+  /* ------------------------------------------------------------------ *
+   * Interaction — controllers, hands, desktop mouse
+   * ------------------------------------------------------------------ */
+  /** Resolve the interactive ancestor of whatever the ray actually hit. */
+  function pick(el) {
+    while (el) {
+      if (el.classList && (el.classList.contains("clickable") || el.classList.contains("grabbable"))) return el;
+      el = el.parentElement;
+    }
+    return null;
+  }
+
   AFRAME.registerComponent("interactor", {
     init: function () {
       this.grabbed = null;
@@ -136,20 +655,22 @@
       this.el.addEventListener("thumbstickmoved", (e) => this.onStick(e));
       this.el.addEventListener("xbuttondown", resetPanels);
       this.el.addEventListener("abuttondown", resetPanels);
-    },
-    closest: function () {
-      const ray = this.el.components.raycaster;
-      return ray && ray.intersectedEls.length ? ray.intersectedEls[0] : null;
+      this.el.addEventListener("ybuttondown", recenter);
+      this.el.addEventListener("bbuttondown", recenter);
     },
     onDown: function () {
-      const el = this.closest();
-      if (!el) return;
-      if (el.classList.contains("clickable")) { el.emit("click"); return; }
-      if (el.classList.contains("grabbable")) { this.el.object3D.attach(el.object3D); this.grabbed = el; SFX.grab(); }
+      const ray = this.el.components.raycaster;
+      const hit = ray && ray.intersectedEls.length ? pick(ray.intersectedEls[0]) : null;
+      if (!hit) return;
+      if (hit.classList.contains("clickable")) { hit.emit("click"); return; }
+      this.el.object3D.attach(hit.object3D);
+      this.grabbed = hit;
+      SFX.grab();
     },
     onUp: function () {
       if (!this.grabbed) return;
-      this.el.sceneEl.object3D.attach(this.grabbed.object3D);
+      const r = root() || this.el.sceneEl;
+      r.object3D.attach(this.grabbed.object3D);
       this.grabbed = null;
     },
     onStick: function (e) {
@@ -161,17 +682,11 @@
     },
   });
 
-  // ------------------------------------------------------------------------
-  // MANOS (hand tracking del Quest, sin controles):
-  //  - Apunta con el dedo indice: un rayo sale de la mano hacia donde miras/apuntas.
-  //  - PINZA (indice+pulgar) sobre un boton  -> clic.
-  //  - PINZA sobre un panel -> lo agarras; mueve la mano para reubicarlo;
-  //    extiende/encoge el brazo para alejarlo/acercarlo.
-  //  - PINZA con AMBAS manos sobre el mismo panel -> separa/junta las manos para escalar.
-  // El rayo se traza desde la cabeza a traves de la punta del indice (tecnica
-  // "gaze-assisted pinch"), robusta ante la orientacion cambiante de la mano.
-  // ------------------------------------------------------------------------
-  const grabState = { left: null, right: null }; // mano -> {el, dist0, arm0, scale0}
+  // HANDS (Quest hand tracking, no controllers):
+  //  - point with the index finger: a ray leaves the hand along your gaze
+  //  - PINCH on a button -> click ; PINCH on a panel -> grab and move it
+  //  - PINCH with BOTH hands on the same panel -> spread/close to scale
+  const grabState = { left: null, right: null };
 
   AFRAME.registerComponent("hand-ray", {
     schema: { hand: { default: "right" } },
@@ -180,17 +695,16 @@
       this.head = new THREE.Vector3();
       this.dir = new THREE.Vector3();
       this.ray = new THREE.Raycaster();
-      this.ray.far = 12;
+      this.ray.far = 14;
       this.hovered = null;
       this.pinching = false;
 
-      // Linea visible del rayo + cursor en el punto de impacto
       const geo = new THREE.BufferGeometry().setFromPoints([new THREE.Vector3(), new THREE.Vector3()]);
-      this.line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x2f81f7, transparent: true, opacity: 0.75 }));
+      this.line = new THREE.Line(geo, new THREE.LineBasicMaterial({ color: 0x4ec9c0, transparent: true, opacity: 0.7 }));
       this.line.visible = false;
       this.cursor = new THREE.Mesh(
         new THREE.SphereGeometry(0.012, 12, 12),
-        new THREE.MeshBasicMaterial({ color: 0x9ecbff })
+        new THREE.MeshBasicMaterial({ color: 0x9ff0e8 })
       );
       this.cursor.visible = false;
       this.el.sceneEl.object3D.add(this.line, this.cursor);
@@ -201,7 +715,6 @@
     },
 
     _updateTip: function (evPos) {
-      // Punta del indice: del evento de pinza o del tracking continuo
       if (evPos) { this.tip.copy(evPos); return true; }
       const htc = this.el.components["hand-tracking-controls"];
       const t = htc && htc.indexTipPosition;
@@ -210,30 +723,26 @@
       return true;
     },
 
-    _castFromHead: function (classes) {
+    _castFromHead: function () {
       const cam = this.el.sceneEl.camera;
       if (!cam) return null;
       cam.getWorldPosition(this.head);
       this.dir.copy(this.tip).sub(this.head).normalize();
       this.ray.set(this.head, this.dir);
-      const roots = Array.from(document.querySelectorAll(classes));
+      const roots = Array.from(document.querySelectorAll(".clickable, .grabbable"));
       const hits = this.ray.intersectObjects(roots.map((el) => el.object3D), true);
-      if (!hits.length) return null;
-      let obj = hits[0].object;
-      while (obj) {
-        if (obj.el && obj.el.classList &&
-            (obj.el.classList.contains("clickable") || obj.el.classList.contains("grabbable"))) {
-          return { el: obj.el, point: hits[0].point, distance: hits[0].distance };
-        }
-        obj = obj.parent;
+      for (const hit of hits) {
+        let obj = hit.object, el = null;
+        while (obj && !el) { if (obj.el) el = pick(obj.el); obj = obj.parent; }
+        if (el) return { el, point: hit.point, distance: hit.distance };
       }
       return null;
     },
 
     tick: function () {
-      if (this.pinching) return; // durante el agarre, la linea se apaga
+      if (this.pinching) return;
       if (!this._updateTip(null)) { this.line.visible = this.cursor.visible = false; return; }
-      const hit = this._castFromHead(".clickable, .grabbable");
+      const hit = this._castFromHead();
       const end = hit ? hit.point : this.dir.clone().multiplyScalar(5).add(this.head);
       const pos = this.line.geometry.attributes.position;
       pos.setXYZ(0, this.tip.x, this.tip.y, this.tip.z);
@@ -254,11 +763,9 @@
       this.pinching = true;
       this.line.visible = this.cursor.visible = false;
       if (!this._updateTip(e.detail && e.detail.position)) return;
-      const hit = this._castFromHead(".clickable, .grabbable") ||
-        (this.hovered ? { el: this.hovered } : null);
+      const hit = this._castFromHead() || (this.hovered ? { el: this.hovered } : null);
       if (!hit) return;
       if (hit.el.classList.contains("clickable")) { hit.el.emit("click"); return; }
-      // Agarrar panel
       SFX.grab();
       const cam = this.el.sceneEl.camera;
       cam.getWorldPosition(this.head);
@@ -270,11 +777,10 @@
         scale0: hit.el.object3D.scale.x,
         handsDist0: null,
       };
-      // Si la OTRA mano ya sostiene el mismo panel: entrar en modo escala
       const other = grabState[this.data.hand === "left" ? "right" : "left"];
       if (other && other.el === hit.el) {
         const mine = grabState[this.data.hand];
-        other.handsDist0 = mine.handsDist0 = null; // se fija en el primer pinchmoved
+        other.handsDist0 = mine.handsDist0 = null;
         other.scale0 = mine.scale0 = hit.el.object3D.scale.x;
       }
     },
@@ -282,11 +788,9 @@
     onPinchMove: function (e) {
       const g = grabState[this.data.hand];
       if (!g || !this._updateTip(e.detail && e.detail.position)) return;
-      const otherHand = this.data.hand === "left" ? "right" : "left";
-      const other = grabState[otherHand];
+      const other = grabState[this.data.hand === "left" ? "right" : "left"];
 
-      // Modo ESCALA: ambas manos sobre el mismo panel
-      if (other && other.el === g.el) {
+      if (other && other.el === g.el) {           // both hands: scale
         const otherTip = other.lastTip;
         if (otherTip) {
           const d = this.tip.distanceTo(otherTip);
@@ -299,21 +803,19 @@
       }
       g.lastTip = (g.lastTip || new THREE.Vector3()).copy(this.tip);
 
-      // Modo MOVER: el panel sigue el rayo cabeza->mano; extension del brazo = distancia
-      const cam = this.el.sceneEl.camera;
+      const cam = this.el.sceneEl.camera;                 // one hand: move
       cam.getWorldPosition(this.head);
       this.dir.copy(this.tip).sub(this.head).normalize();
       const arm = Math.max(this.head.distanceTo(this.tip), 0.05);
       const dist = Math.min(8, Math.max(0.6, g.dist0 * (arm / g.arm0)));
       g.el.object3D.position.copy(this.head).addScaledVector(this.dir, dist);
-      g.el.object3D.lookAt(this.head); // el panel queda de frente al operador
+      g.el.object3D.lookAt(this.head);
     },
 
     onPinchEnd: function () {
       this.pinching = false;
       const g = grabState[this.data.hand];
       grabState[this.data.hand] = null;
-      // Si la otra mano sigue sosteniendo, resetea su referencia de escala
       const other = grabState[this.data.hand === "left" ? "right" : "left"];
       if (other && g && other.el === g.el) other.handsDist0 = null;
     },
@@ -323,10 +825,10 @@
     },
   });
 
-  // Arrastre con mouse en escritorio (mover paneles) — clic de menú lo maneja el cursor.
+  // Desktop: drag panels with the mouse (menu clicks go through the cursor).
   AFRAME.registerComponent("desktop-arrange", {
     init: function () {
-      const sceneEl = this.el;
+      const scene = this.el;
       this.dragging = null;
       this.ray = new THREE.Raycaster();
       this.ndc = new THREE.Vector2();
@@ -336,22 +838,22 @@
       this.camDir = new THREE.Vector3();
 
       const toNdc = (e) => {
-        const r = sceneEl.canvas.getBoundingClientRect();
+        const r = scene.canvas.getBoundingClientRect();
         this.ndc.x = ((e.clientX - r.left) / r.width) * 2 - 1;
         this.ndc.y = -((e.clientY - r.top) / r.height) * 2 + 1;
       };
       const onDown = (e) => {
         if (e.button !== 0) return;
-        const cam = sceneEl.camera; if (!cam) return;
+        const cam = scene.camera; if (!cam) return;
         toNdc(e);
         this.ray.setFromCamera(this.ndc, cam);
         const targets = Array.from(document.querySelectorAll(".grabbable")).map((el) => el.object3D);
         const hits = this.ray.intersectObjects(targets, true);
         if (!hits.length) return;
-        let obj = hits[0].object, elp = null;
-        while (obj) { if (obj.el && obj.el.classList && obj.el.classList.contains("grabbable")) { elp = obj.el; break; } obj = obj.parent; }
-        if (!elp) return;
-        this.dragging = elp.object3D;
+        let obj = hits[0].object, el = null;
+        while (obj && !el) { if (obj.el) el = pick(obj.el); obj = obj.parent; }
+        if (!el || !el.classList.contains("grabbable")) return;
+        this.dragging = el.object3D;
         cam.getWorldDirection(this.camDir);
         this.plane.setFromNormalAndCoplanarPoint(this.camDir, this.dragging.getWorldPosition(this.tmp));
         if (cam.el) cam.el.setAttribute("look-controls", "enabled", false);
@@ -360,7 +862,7 @@
       const onMove = (e) => {
         if (!this.dragging) return;
         toNdc(e);
-        this.ray.setFromCamera(this.ndc, sceneEl.camera);
+        this.ray.setFromCamera(this.ndc, scene.camera);
         if (this.ray.ray.intersectPlane(this.plane, this.hit)) {
           this.dragging.parent.worldToLocal(this.hit);
           this.dragging.position.copy(this.hit);
@@ -369,212 +871,54 @@
       const onUp = () => {
         if (!this.dragging) return;
         this.dragging = null;
-        const cam = sceneEl.camera;
+        const cam = scene.camera;
         if (cam && cam.el) cam.el.setAttribute("look-controls", "enabled", true);
       };
-      sceneEl.addEventListener("loaded", () => {
-        sceneEl.canvas.addEventListener("mousedown", onDown);
+      scene.addEventListener("loaded", () => {
+        scene.canvas.addEventListener("mousedown", onDown);
         window.addEventListener("mousemove", onMove);
         window.addEventListener("mouseup", onUp);
       });
     },
   });
 
-  /* ---------------- Helpers de construccion ---------------- */
-
-  function vrButton(label, opts) {
-    opts = opts || {};
-    const w = opts.w || 1.2, hh = opts.h || 0.22;
-    const btn = document.createElement("a-plane");
-    btn.classList.add("clickable");
-    btn.setAttribute("width", w);
-    btn.setAttribute("height", hh);
-    btn.setAttribute("material", `shader: flat; color: ${opts.color || "#1e2531"}; side: double`);
-    if (opts.pos) btn.setAttribute("position", opts.pos);
-    const t = document.createElement("a-entity");
-    // La fuente por defecto de A-Frame no incluye acentos/n~: se limpian.
-    const clean = label.normalize("NFD").replace(/[̀-ͯ]/g, "");
-    t.setAttribute("text", `value: ${clean}; align: center; width: ${w * 2.1}; color: #e6edf3; wrapCount: ${opts.wrap || 22}`);
-    t.setAttribute("position", "0 0 0.01");
-    btn.appendChild(t);
-    btn._text = t;
-    btn._baseColor = opts.color || "#1e2531";
-    // Resaltado al apuntar (hover) para dar feedback antes de la pinza
-    btn.addEventListener("mouseenter", () => btn.setAttribute("material", "color", "#3b82f6"));
-    btn.addEventListener("mouseleave", () => btn.setAttribute("material", "color", btn._baseColor));
-    if (opts.onClick) btn.addEventListener("click", () => { SFX.click(); opts.onClick(); });
-    return btn;
+  /* ------------------------------------------------------------------ *
+   * Environment textures
+   * ------------------------------------------------------------------ */
+  function gridTexture() {
+    const c = document.createElement("canvas"); c.width = c.height = 256;
+    const g = c.getContext("2d");
+    g.fillStyle = "#0a0d0f"; g.fillRect(0, 0, 256, 256);
+    g.strokeStyle = "rgba(78,201,192,0.16)"; g.lineWidth = 2;
+    g.strokeRect(1, 1, 254, 254);
+    g.strokeStyle = "rgba(78,201,192,0.07)"; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(128, 0); g.lineTo(128, 256); g.moveTo(0, 128); g.lineTo(256, 128); g.stroke();
+    return c.toDataURL();
+  }
+  function skyTexture() {
+    const c = document.createElement("canvas"); c.width = 16; c.height = 256;
+    const g = c.getContext("2d");
+    const grad = g.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, "#070a0b");
+    grad.addColorStop(0.55, "#0c1113");
+    grad.addColorStop(1, "#121a1c");
+    g.fillStyle = grad; g.fillRect(0, 0, 16, 256);
+    return c.toDataURL();
   }
 
-  function setButtonLabel(btn, label) {
-    const clean = label.normalize("NFD").replace(/[̀-ͯ]/g, "");
-    btn._text.setAttribute("text", "value", clean);
-  }
-
-  function buildMenu() {
-    const menu = document.createElement("a-entity");
-    menu.setAttribute("id", "vrMenu");
-    menu.setAttribute("position", "0 1.4 -1.7");
-    menu.setAttribute("visible", String(!App.sessionApi.isActive()));
-
-    const bg = document.createElement("a-plane");
-    bg.setAttribute("width", 1.7);
-    bg.setAttribute("height", 2.7);
-    bg.setAttribute("material", "shader: flat; color: #0f131b; opacity: 0.94; side: double");
-    menu.appendChild(bg);
-
-    const titleT = document.createElement("a-entity");
-    titleT.setAttribute("text", "value: Select the activity; align: center; width: 2.6; color: #e6edf3");
-    titleT.setAttribute("position", "0 1.0 0.02");
-    menu.appendChild(titleT);
-
-    taskButtons.length = 0;
-    App.TASKS.forEach((t, i) => {
-      const b = vrButton(t.label, {
-        pos: `0 ${0.45 - i * 0.34} 0.02`, w: 1.4, h: 0.28, wrap: 20,
-        onClick: () => selectTask(t.id),
-      });
-      b.dataset.task = t.id;
-      taskButtons.push(b);
-      menu.appendChild(b);
-    });
-
-    const yStart = 0.45 - App.TASKS.length * 0.34;
-    menu.appendChild(vrButton("Start session", {
-      pos: `0 ${yStart - 0.05} 0.02`, w: 1.4, h: 0.32, color: "#2f81f7", onClick: startFromVR,
-    }));
-    menu.appendChild(vrButton("Rearrange cameras", {
-      pos: `0 ${yStart - 0.44} 0.02`, w: 1.4, h: 0.22, color: "#171c27", onClick: resetPanels,
-    }));
-    menu.appendChild(vrButton("Hide environment", {
-      pos: `0 ${yStart - 0.72} 0.02`, w: 1.4, h: 0.2, color: "#171c27", onClick: togglePassthrough,
-    }));
-
-    return menu;
-  }
-
-  // Oculta el piso/fondo (menos distraccion; base para modo passthrough del visor).
-  function togglePassthrough() {
-    passthrough = !passthrough;
-    const scene = document.querySelector("#oculusScene a-scene");
-    if (!scene) return;
-    const floor = document.getElementById("vrEnvFloor");
-    const sky = document.getElementById("vrEnvSky");
-    if (floor) floor.setAttribute("visible", !passthrough);
-    if (sky) sky.setAttribute("visible", !passthrough);
-    App.toast(passthrough ? "Environment hidden." : "Environment visible.");
-  }
-
-  function buildHud() {
-    const hud = document.createElement("a-entity");
-    hud.setAttribute("id", "vrHud");
-    hud.setAttribute("position", "0 1.0 -1.6");
-    hud.setAttribute("visible", String(App.sessionApi.isActive()));
-
-    const bg = document.createElement("a-plane");
-    bg.setAttribute("width", 1.5);
-    bg.setAttribute("height", 0.5);
-    bg.setAttribute("material", "shader: flat; color: #0f131b; opacity: 0.9; side: double");
-    hud.appendChild(bg);
-
-    const taskT = document.createElement("a-entity");
-    taskT.setAttribute("id", "vrHudTask");
-    taskT.setAttribute("text", "value: —; align: center; width: 3; color: #9ecbff");
-    taskT.setAttribute("position", "0 0.14 0.02");
-    hud.appendChild(taskT);
-
-    const timerT = document.createElement("a-entity");
-    timerT.setAttribute("id", "vrHudTimer");
-    timerT.setAttribute("text", "value: 0:00; align: center; width: 5; color: #e6edf3");
-    timerT.setAttribute("position", "-0.5 0.14 0.02");
-    hud.appendChild(timerT);
-
-    // Contadores en vivo (transferencias / errores) — feedback de entrenamiento
-    const countT = document.createElement("a-entity");
-    countT.setAttribute("id", "vrHudCounts");
-    countT.setAttribute("text", "value: Transf. 0   Errors 0; align: center; width: 3.4; color: #9aa5b4");
-    countT.setAttribute("position", "-0.35 -0.13 0.02");
-    hud.appendChild(countT);
-
-    const finishBtn = vrButton("Finish", {
-      pos: "0.45 0.05 0.02", w: 0.5, h: 0.2, color: "#f85149", wrap: 14, onClick: finishFromVR,
-    });
-    finishBtn.id = "vrFinishBtn";
-    hud.appendChild(finishBtn);
-    hud.appendChild(vrButton("Abort", {
-      pos: "0.45 -0.17 0.02", w: 0.5, h: 0.16, color: "#171c27", wrap: 14, onClick: abortFromVR,
-    }));
-    return hud;
-  }
-
-  // E-STOP + herramientas, ancladas a la CAMARA (siempre a la vista y alcanzables).
-  function buildCamToolbar() {
-    const bar = document.createElement("a-entity");
-    bar.setAttribute("id", "vrToolbar");
-    bar.setAttribute("position", "0 -0.42 -0.9"); // abajo en el campo visual
-
-    const estop = vrButton("STOP", {
-      pos: "0 0 0", w: 0.34, h: 0.16, color: "#f85149", wrap: 10, onClick: () => App.safety.toggleEstop(),
-    });
-    estop.id = "vrEstop";
-    bar.appendChild(estop);
-
-    bar.appendChild(vrButton("Recenter", {
-      pos: "0.42 0 0", w: 0.42, h: 0.14, color: "#171c27", wrap: 14, onClick: recenter,
-    }));
-    bar.appendChild(vrButton("Save layout", {
-      pos: "-0.44 0 0", w: 0.46, h: 0.14, color: "#171c27", wrap: 16, onClick: saveLayout,
-    }));
-
-    const rtt = document.createElement("a-entity");
-    rtt.setAttribute("id", "vrRtt");
-    rtt.setAttribute("text", "value: RTT --; align: center; width: 2; color: #2ea043");
-    rtt.setAttribute("position", "0 0.16 0");
-    bar.appendChild(rtt);
-    return bar;
-  }
-
-  // Panel de resultados al finalizar (score + metricas), sin quitarse el visor.
-  function buildResults() {
-    const r = document.createElement("a-entity");
-    r.setAttribute("id", "vrResults");
-    r.setAttribute("position", "0 1.4 -1.6");
-    r.setAttribute("visible", "false");
-    const bg = document.createElement("a-plane");
-    bg.setAttribute("width", 1.7); bg.setAttribute("height", 1.5);
-    bg.setAttribute("material", "shader: flat; color: #0f131b; opacity: 0.96; side: double");
-    r.appendChild(bg);
-    const title = document.createElement("a-entity");
-    title.setAttribute("id", "vrResTitle");
-    title.setAttribute("text", "value: Result; align: center; width: 2.6; color: #e6edf3");
-    title.setAttribute("position", "0 0.6 0.02");
-    r.appendChild(title);
-    const body = document.createElement("a-entity");
-    body.setAttribute("id", "vrResBody");
-    body.setAttribute("text", "value: —; align: center; width: 2.2; color: #9ecbff; wrapCount: 34; baseline: top");
-    body.setAttribute("position", "0 0.35 0.02");
-    r.appendChild(body);
-    r.appendChild(vrButton("Close", {
-      pos: "0 -0.6 0.02", w: 1.0, h: 0.24, color: "#2f81f7",
-      onClick: () => { document.getElementById("vrResults").setAttribute("visible", false); showMenu(true); },
-    }));
-    return r;
-  }
-
-  /* ---------------- Escena ---------------- */
-
+  /* ------------------------------------------------------------------ *
+   * Scene
+   * ------------------------------------------------------------------ */
   function buildScene() {
     const names = channels();
     const scene = document.createElement("a-scene");
     scene.setAttribute("embedded", "");
     scene.setAttribute("vr-mode-ui", "enabled: true");
-    scene.setAttribute("background", "color: #0b0e14");
+    scene.setAttribute("background", `color: ${C.bg}`);
     scene.setAttribute("renderer", "antialias: true; colorManagement: true");
-    // Pedir hand-tracking al iniciar la sesion WebXR (Quest lo activa al soltar los controles)
     scene.setAttribute("webxr", "optionalFeatures: local-floor, hand-tracking");
     scene.setAttribute("desktop-arrange", "");
 
-    // Entorno: cielo con degradado + piso con rejilla (menos "vacio negro")
     const assets = document.createElement("a-assets");
     const gridImg = document.createElement("img");
     gridImg.id = "vrGrid"; gridImg.src = gridTexture();
@@ -590,54 +934,54 @@
 
     const floor = document.createElement("a-entity");
     floor.id = "vrEnvFloor";
-    floor.setAttribute("geometry", "primitive: plane; width: 40; height: 40");
+    floor.setAttribute("geometry", "primitive: plane; width: 60; height: 60");
     floor.setAttribute("rotation", "-90 0 0");
-    floor.setAttribute("material", "shader: flat; src: #vrGrid; repeat: 20 20");
+    floor.setAttribute("material", "shader: flat; src: #vrGrid; repeat: 30 30");
     scene.appendChild(floor);
 
-    // Paneles de cámara
-    names.forEach((name, i) => {
-      const lay = layoutFor(name, i, names.length);
-      const panel = document.createElement("a-plane");
-      panel.classList.add("grabbable");
-      panel.setAttribute("id", `vr-${name}`);
-      panel.setAttribute("width", "1.6");
-      panel.setAttribute("height", "0.9");
-      panel.setAttribute("position", lay.pos);
-      panel.setAttribute("rotation", lay.rot);
-      panel.setAttribute("material", "shader: flat; color: #000; side: double");
-      panel.setAttribute("stream-screen", `src: #video-${name}`);
+    // A soft ring on the horizon: gives depth cues without adding clutter.
+    const horizon = document.createElement("a-entity");
+    horizon.id = "vrEnvHorizon";
+    horizon.setAttribute("geometry", "primitive: torus; radius: 14; radiusTubular: 0.02; segmentsTubular: 64");
+    horizon.setAttribute("rotation", "-90 0 0");
+    horizon.setAttribute("position", "0 0.02 0");
+    horizon.setAttribute("material", `shader: flat; color: ${C.accentDim}; opacity: 0.5; transparent: true`);
+    scene.appendChild(horizon);
 
-      const frame = document.createElement("a-plane");
-      frame.setAttribute("width", "1.66");
-      frame.setAttribute("height", "0.96");
-      frame.setAttribute("position", "0 0 -0.01");
-      frame.setAttribute("material", `shader: flat; color: ${hasRobot(name) ? "#2f81f7" : "#d29922"}; side: double`);
-      panel.appendChild(frame);
+    // ── Console root: everything the operator interacts with hangs off this,
+    //    so a single transform puts the whole workspace in front of them.
+    const consoleRoot = document.createElement("a-entity");
+    consoleRoot.setAttribute("id", "vrConsole");
+    consoleRoot.setAttribute("position", "0 1.6 0");   // desktop default; VR re-anchors
+    names.forEach((name, i) => consoleRoot.appendChild(buildPanel(name, i, names.length)));
+    consoleRoot.appendChild(buildMenu());
+    consoleRoot.appendChild(buildHud());
+    consoleRoot.appendChild(buildResults());
+    scene.appendChild(consoleRoot);
 
-      const label = document.createElement("a-entity");
-      label.setAttribute("text", `value: ${App.label(name)}; align: center; width: 4; color: #9ecbff`);
-      label.setAttribute("position", "0 -0.58 0.02");
-      panel.appendChild(label);
+    scene.addEventListener("loaded", () => {
+      loadLayout();
+      applyAllAspects();
+      refreshMenuStatus();
+      selectTask(state.selectedTask);
+    }, { once: true });
 
-      scene.appendChild(panel);
+    // THE anchoring fix: on entering immersive mode the head pose is finally
+    // known, so snap the console to it. Without this everything sits at the
+    // height the desktop preview assumed and falls out of view in the headset.
+    scene.addEventListener("enter-vr", () => setTimeout(anchorConsole, 120));
+    scene.addEventListener("exit-vr", () => {
+      const r = root();
+      if (r) { r.object3D.position.set(0, 1.6, 0); r.object3D.rotation.set(0, 0, 0); }
     });
 
-    // Restaurar la disposición guardada del operador (si existe) cuando cargue la escena
-    scene.addEventListener("loaded", () => { loadLayout(); applyAllAspects(); }, { once: true });
-
-    // Menú + HUD de sesión + panel de resultados
-    scene.appendChild(buildMenu());
-    scene.appendChild(buildHud());
-    scene.appendChild(buildResults());
-
-    // Rig: cámara + barra E-STOP + manos + cursor de mouse (clics en escritorio)
+    // Rig: camera + toolbar + hands + mouse cursor
     const rig = document.createElement("a-entity");
     rig.setAttribute("id", "vr-rig");
     const cam = document.createElement("a-camera");
     cam.setAttribute("position", "0 1.6 0");
     cam.setAttribute("wasd-controls", "acceleration: 25");
-    cam.appendChild(buildCamToolbar()); // E-STOP siempre a la vista
+    cam.appendChild(buildCamToolbar());
     const mouseCursor = document.createElement("a-entity");
     mouseCursor.setAttribute("cursor", "rayOrigin: mouse");
     mouseCursor.setAttribute("raycaster", "objects: .clickable");
@@ -645,242 +989,201 @@
     rig.appendChild(cam);
 
     ["left", "right"].forEach((hand) => {
-      // MANOS (hand tracking) — modo POR DEFECTO: el Quest las activa en cuanto
-      // los controles estan apagados o en reposo. Apuntar + pinza para todo.
       const bare = document.createElement("a-entity");
       bare.setAttribute("hand-tracking-controls", `hand: ${hand}; modelStyle: mesh; modelColor: #7c8aa0`);
       bare.setAttribute("hand-ray", `hand: ${hand}`);
       rig.appendChild(bare);
 
-      // Controles fisicos — fallback opcional: solo aparecen si tomas un control
       const hnd = document.createElement("a-entity");
       hnd.setAttribute("laser-controls", `hand: ${hand}`);
-      hnd.setAttribute("raycaster", "objects: .grabbable, .clickable; far: 12");
-      hnd.setAttribute("line", "color: #2f81f7; opacity: 0.8");
+      hnd.setAttribute("raycaster", "objects: .grabbable, .clickable; far: 14");
+      hnd.setAttribute("line", `color: ${C.accent}; opacity: 0.8`);
       hnd.setAttribute("interactor", "");
       rig.appendChild(hnd);
     });
     scene.appendChild(rig);
-
     return scene;
   }
 
-  function selectTask(id) {
-    selectedTask = id;
-    taskButtons.forEach((b) =>
-      b.setAttribute("material", "color", b.dataset.task === id ? "#2f81f7" : "#1e2531"));
-  }
-
-  function resetPanels() {
-    const sceneEl = document.querySelector("#oculusScene a-scene");
-    if (!sceneEl) return;
-    channels().forEach((name, i) => {
-      const p = document.getElementById(`vr-${name}`);
-      if (!p) return;
-      sceneEl.object3D.attach(p.object3D);
-      const lay = layoutFor(name, i, channels().length);
-      p.setAttribute("position", lay.pos);
-      p.setAttribute("rotation", lay.rot);
-      p.object3D.scale.set(1, 1, 1);
-    });
-  }
-
-  // Ajustar el panel al aspecto REAL del video (evita imagen estirada).
-  function applyAspect(name, w, h) {
-    const p = document.getElementById(`vr-${name}`);
-    if (!p || !w || !h) return;
-    const heightM = 0.9, widthM = heightM * (w / h);
-    p.setAttribute("width", widthM.toFixed(3));
-    const frame = p.querySelector("a-plane");
-    if (frame) { frame.setAttribute("width", (widthM + 0.06).toFixed(3)); }
-  }
-  function applyAllAspects() {
-    channels().forEach((name) => {
-      const v = document.getElementById(`video-${name}`);
-      if (v && v.videoWidth) applyAspect(name, v.videoWidth, v.videoHeight);
-    });
-  }
-  App.bus.on("video-ready", ({ name, w, h }) => applyAspect(name, w, h));
-
-  // Traer menú/HUD/resultados/toolbar frente a la vista actual del operador.
-  function recenter() {
-    const cam = document.querySelector("#oculusScene a-scene") &&
-      document.querySelector("#oculusScene a-scene").camera;
-    if (!cam) return;
-    const pos = new THREE.Vector3(), dir = new THREE.Vector3();
-    cam.getWorldPosition(pos);
-    cam.getWorldDirection(dir); // apunta hacia -Z de la vista
-    const place = (id, dist, dy) => {
-      const el = document.getElementById(id);
-      if (!el) return;
-      const target = pos.clone().add(dir.clone().multiplyScalar(-dist));
-      target.y = pos.y + dy;
-      el.object3D.position.copy(target);
-      el.object3D.lookAt(pos);
-    };
-    place("vrMenu", 1.7, -0.1);
-    place("vrHud", 1.6, -0.5);
-    place("vrResults", 1.7, -0.1);
-    SFX.click();
-  }
-
-  /* ---------------- Sesión desde VR ---------------- */
+  /* ------------------------------------------------------------------ *
+   * Session control from VR
+   * ------------------------------------------------------------------ */
   function startFromVR() {
-    const operator = localStorage.getItem("davinci_last_operator") || "Invitado";
-    App.sessionApi.start(operator, selectedTask);
+    const task = App.taskById(state.selectedTask);
+    if (!task || !task.available) { SFX.nope(); vrToast("That task cannot be scored yet", C.warn); return; }
+    if (App.sessionApi.isActive()) { SFX.nope(); return; }
+    const operator = localStorage.getItem("davinci_last_operator") || "Guest";
+    App.sessionApi.start(operator, state.selectedTask);
     SFX.start();
+    vrToast("Session started · " + task.label, C.ok);
   }
 
-  // Finalizar requiere DOBLE confirmacion (evita fin accidental por roce de pinza).
+  // Finishing takes TWO confirmations: a stray pinch must not end a run.
   function finishFromVR() {
     const btn = document.getElementById("vrFinishBtn");
-    if (!finishArmed) {
-      finishArmed = true;
-      if (btn) { setButtonLabel(btn, "Confirm?"); btn.setAttribute("material", "color", "#d29922"); }
-      clearTimeout(finishTimer);
-      finishTimer = setTimeout(() => {
-        finishArmed = false;
-        if (btn) { setButtonLabel(btn, "Finish"); btn.setAttribute("material", "color", "#f85149"); }
+    if (!state.finishArmed) {
+      state.finishArmed = true;
+      if (btn) { btn._setLabel("CONFIRM?"); btn._setColor("#5a4410", C.warn); }
+      clearTimeout(state.finishTimer);
+      state.finishTimer = setTimeout(() => {
+        state.finishArmed = false;
+        if (btn) { btn._setLabel("FINISH"); btn._setColor("#5c1f22", C.danger); }
       }, 3000);
       return;
     }
-    finishArmed = false;
-    clearTimeout(finishTimer);
-    if (btn) { setButtonLabel(btn, "Finish"); btn.setAttribute("material", "color", "#f85149"); }
+    state.finishArmed = false;
+    clearTimeout(state.finishTimer);
+    if (btn) { btn._setLabel("FINISH"); btn._setColor("#5c1f22", C.danger); }
     App.sessionApi.finish("completed");
-    SFX.end();
   }
-  function abortFromVR() {
-    App.sessionApi.finish("aborted");
-    SFX.end();
-  }
+  function abortFromVR() { App.sessionApi.finish("aborted"); }
 
-  function showMenu(v) { const m = document.getElementById("vrMenu"); if (m) m.setAttribute("visible", v); }
+  function showMenu(v) {
+    const m = document.getElementById("vrMenu");
+    if (m) m.setAttribute("visible", v);
+    if (v) refreshMenuStatus();
+  }
   function showHud(v) {
-    const hud = document.getElementById("vrHud"); if (hud) hud.setAttribute("visible", v);
+    const hud = document.getElementById("vrHud");
+    if (hud) hud.setAttribute("visible", v);
     if (v) {
       const s = App.sessionApi.get();
-      const tt = document.getElementById("vrHudTask");
-      if (tt && s) tt.setAttribute("text", "value", s.taskLabel);
+      if (s) setText(document.getElementById("vrHudTask"), s.taskLabel);
     }
   }
 
-  const sceneActive = () => !!document.querySelector("#oculusScene a-scene");
-
-  // Sincronizar menú/HUD con el estado de la sesión y el cronómetro
+  /* ------------------------------------------------------------------ *
+   * Live wiring
+   * ------------------------------------------------------------------ */
   App.bus.on("session-state", (st) => {
     if (!sceneActive()) return;
-    if (st === "active") { lastCounts = { transfers: 0, errors: 0 }; showMenu(false); showHud(true); }
-    else { showHud(false); showMenu(true); }
-  });
-  App.bus.on("session-tick", (ms) => {
-    const el = document.getElementById("vrHudTimer");
-    if (el) el.setAttribute("text", "value", App.fmtDur(ms));
+    if (st === "active") {
+      state.lastCounts = { transfers: 0, errors: 0 };
+      hideResults(); showMenu(false); showHud(true);
+      paintPips({});
+    } else {
+      showHud(false);
+    }
   });
 
-  // Contadores en vivo + sonidos de evento (transferencia / error)
+  App.bus.on("session-tick", (ms) => {
+    if (!sceneActive()) return;
+    setText(document.getElementById("vrHudTimer"), App.fmtDur(ms));
+  });
+
   App.bus.on("metrics-live", (d) => {
     if (!sceneActive() || !d) return;
-    const el = document.getElementById("vrHudCounts");
-    if (el) el.setAttribute("text", "value", `Transf. ${d.transfers ?? 0}   Errors ${d.errors ?? 0}`);
-    if ((d.transfers ?? 0) > lastCounts.transfers) { beep(880, 0.1); vrToast("✓ Transfer " + d.transfers, "#2ea043"); }
-    if ((d.errors ?? 0) > lastCounts.errors) { SFX.error(); vrToast("✗ Error", "#f85149"); }
-    lastCounts = { transfers: d.transfers ?? 0, errors: d.errors ?? 0 };
+    setText(document.getElementById("vrHudCounts"),
+      `Transfers ${d.transfers ?? 0} (${d.validTransfers ?? 0} valid) · Errors ${d.errors ?? 0}`);
+    paintPips(d);
+    if ((d.transfers ?? 0) > state.lastCounts.transfers) {
+      beep(880, 0.1);
+      vrToast(`Transfer ${d.transfers}`, C.ok);
+    }
+    if ((d.errors ?? 0) > state.lastCounts.errors) { SFX.error(); vrToast("Error", C.danger); }
+    state.lastCounts = { transfers: d.transfers ?? 0, errors: d.errors ?? 0 };
   });
 
-  // Resultado final: mostrar ficha en VR (sin quitarse el visor)
+  // The run ended (Finish, Abort, or every ring placed): confirm it immediately.
+  App.bus.on("open-session", (id) => {
+    if (!sceneActive()) return;
+    state.pendingSessionId = id;
+    showCompletion(App.store.get(id));
+  });
+
+  // The slave's evaluation arrives a moment later and fills the same card.
   App.bus.on("metrics-final", (d) => {
     if (!sceneActive() || !d) return;
-    const m = d.metrics || {}, sc = d.score || {};
-    const line = (k, v, u) => `${k}: ${v == null ? "--" : v}${u || ""}`;
-    const body = [
-      line("Time", m.completionTimeSec, " s"),
-      line("Economy", m.economyOfMotion, " %"),
-      line("Smoothness", m.smoothness, " /100"),
-      line("Bimanual", m.bimanualSync, " %"),
-      line("Errors", m.errors, ""),
-      line("Transfers", d.transfers, ""),
-    ].join("\n");
-    const title = document.getElementById("vrResTitle");
-    const bodyEl = document.getElementById("vrResBody");
-    if (title) setTextValue(title, `Score ${sc.total ?? "--"}  (${sc.level || "-"})`);
-    if (bodyEl) setTextValue(bodyEl, body);
-    const res = document.getElementById("vrResults");
-    if (res) { res.setAttribute("visible", true); showMenu(false); showHud(false); }
+    fillResults(d);
   });
 
-  // Seguridad: RTT en la barra + boton E-STOP + borde rojo en los paneles
+  App.bus.on("connection", () => refreshMenuStatus());
+  App.bus.on("video-ready", () => refreshMenuStatus());
+
   App.bus.on("safety", (s) => {
     if (!sceneActive()) return;
     const connected = App.status.connection === "connected";
-    const worst = connected ? s.worst : "ok"; // sin enlace no alarmamos en VR
+    const worst = connected ? s.worst : "ok";
     const rtt = document.getElementById("vrRtt");
     if (rtt) {
       const rtts = Object.values(s.rtt);
       const worstMs = rtts.length ? Math.max(...rtts) : null;
-      const color = worst === "danger" ? "#f85149" : worst === "warn" ? "#d29922" : "#2ea043";
-      setTextValue(rtt, "RTT " + (connected && worstMs != null ? worstMs + " ms" : "--"));
+      const color = worst === "danger" ? C.danger : worst === "warn" ? C.warn : C.ok;
+      setText(rtt, "RTT " + (connected && worstMs != null ? worstMs + " ms" : "--"));
       rtt.setAttribute("text", "color", color);
     }
     ARMS.forEach((name) => {
-      const p = document.getElementById(`vr-${name}`);
-      const frame = p && p.querySelector("a-plane");
-      if (frame) frame.setAttribute("material", "color", worst === "danger" ? "#f85149" : "#2f81f7");
+      const edge = document.getElementById(`vredge-${name}`);
+      if (edge) edge.setAttribute("material", "color", worst === "danger" ? C.danger : C.line);
     });
   });
+
   App.bus.on("estop", (on) => {
     if (!sceneActive()) return;
     const b = document.getElementById("vrEstop");
-    if (b) { setButtonLabel(b, on ? "RESUME" : "STOP"); b.setAttribute("material", "color", on ? "#2ea043" : "#f85149"); b._baseColor = on ? "#2ea043" : "#f85149"; }
+    if (b) { b._setLabel(on ? "RESUME" : "STOP"); b._setColor(on ? "#14432f" : "#5c1f22", on ? C.ok : C.danger); }
     SFX.estop();
+    vrToast(on ? "E-STOP engaged · output halted" : "Output resumed", on ? C.danger : C.ok, 2200);
   });
 
-  function setTextValue(el, value) {
-    const clean = value.normalize("NFD").replace(/[̀-ͯ]/g, "");
-    el.setAttribute("text", "value", clean);
-  }
-
-  // Toast flotante en VR (breve, frente al operador)
-  let vrToastEl = null, vrToastTimer = null;
-  function vrToast(text, color) {
+  /* Floating toast in front of the operator. */
+  let toastEl = null, toastTimer = null;
+  function vrToast(text, color, ms) {
     if (!sceneActive()) return;
-    const cam = document.querySelector("#oculusScene a-scene").camera;
+    const scene = sceneEl(), cam = scene.camera;
     if (!cam) return;
-    if (!vrToastEl) {
-      vrToastEl = document.createElement("a-entity");
-      document.querySelector("#oculusScene a-scene").appendChild(vrToastEl);
+    if (!toastEl) {
+      toastEl = document.createElement("a-entity");
+      toastEl.appendChild(plane(1.1, 0.16, C.surface, { pos: "0 0 -0.01", opacity: 0.95 }));
+      const t = label("", { w: 2.2, color: C.text, pos: "0 0 0.01" });
+      t.setAttribute("id", "vrToastText");
+      toastEl.appendChild(t);
+      scene.appendChild(toastEl);
     }
     const pos = new THREE.Vector3(), dir = new THREE.Vector3();
     cam.getWorldPosition(pos); cam.getWorldDirection(dir);
-    const target = pos.clone().add(dir.multiplyScalar(-1.3)); target.y += 0.35;
-    vrToastEl.object3D.position.copy(target);
-    vrToastEl.object3D.lookAt(pos);
-    setTextValue(vrToastEl, text);
-    vrToastEl.setAttribute("text", `align: center; width: 2.2; color: ${color || "#e6edf3"}`);
-    vrToastEl.setAttribute("visible", true);
-    clearTimeout(vrToastTimer);
-    vrToastTimer = setTimeout(() => vrToastEl && vrToastEl.setAttribute("visible", false), 1600);
+    const target = pos.clone().addScaledVector(dir, 1.3);
+    target.y += 0.28;
+    toastEl.object3D.position.copy(target);
+    toastEl.object3D.lookAt(pos);
+    const txt = document.getElementById("vrToastText");
+    setText(txt, text);
+    if (txt) txt.setAttribute("text", "color", color || C.text);
+    toastEl.setAttribute("visible", true);
+    clearTimeout(toastTimer);
+    toastTimer = setTimeout(() => toastEl && toastEl.setAttribute("visible", false), ms || 1600);
   }
 
-  /* ---------------- Entrar / salir ---------------- */
+  /* ------------------------------------------------------------------ *
+   * Enter / exit
+   * ------------------------------------------------------------------ */
   function enterOculus() {
     const host = document.getElementById("oculusScene");
+    if (!host) return;
     if (!host.querySelector("a-scene")) host.appendChild(buildScene());
-    document.getElementById("oculusOverlay").classList.remove("hidden");
-    selectTask(selectedTask); // resaltar la tarea por defecto
+    const ov = document.getElementById("oculusOverlay");
+    if (ov) ov.classList.remove("hidden");
+    selectTask(state.selectedTask);
+    refreshMenuStatus();
   }
   function exitOculus() {
-    document.getElementById("oculusOverlay").classList.add("hidden");
-    const sceneEl = document.querySelector("#oculusScene a-scene");
-    if (sceneEl) {
-      if (sceneEl.is && sceneEl.is("vr-mode")) sceneEl.exitVR();
-      sceneEl.parentNode.removeChild(sceneEl);
+    const ov = document.getElementById("oculusOverlay");
+    if (ov) ov.classList.add("hidden");
+    const scene = sceneEl();
+    if (scene) {
+      if (scene.is && scene.is("vr-mode")) scene.exitVR();
+      scene.parentNode.removeChild(scene);
+      toastEl = null;
     }
   }
 
+  // Exposed for the overlay toolbar and for debugging from the console.
+  window.vrRecenter = recenter;
   window.resetPanels = resetPanels;
 
-  document.getElementById("btnOculus").addEventListener("click", enterOculus);
-  document.getElementById("btnExitOculus").addEventListener("click", exitOculus);
-  document.getElementById("btnResetPanels").addEventListener("click", resetPanels);
+  const bind = (id, fn) => { const el = document.getElementById(id); if (el) el.addEventListener("click", fn); };
+  bind("btnOculus", enterOculus);
+  bind("btnExitOculus", exitOculus);
+  bind("btnResetPanels", resetPanels);
+  bind("btnRecenterVr", recenter);
 })();
