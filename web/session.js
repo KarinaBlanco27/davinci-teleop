@@ -75,6 +75,12 @@
       }
     });
     App.bus.on("session-state", () => { if (App.router.current === "evaluate") render(); });
+    // The overlay can also be toggled from Oculus Mode, so this button follows the
+    // shared state instead of only the click that happened here.
+    App.bus.on("vision-debug", (on) => {
+      const b = $("btnScanBoard");
+      if (b) b.textContent = on ? "Stop board scan" : "Scan board";
+    });
     App.bus.on("session-tick", (ms) => { const el = $("sessTimer"); if (el) el.textContent = App.fmtDur(ms); });
 
     // Live counters, streamed by the slave at ~1 Hz while a session runs
@@ -162,7 +168,7 @@
     const box = h("div", { id: "readinessBox" },
       h("div", { class: "check-rows", id: "readinessBody" }));
     box.append(h("button", {
-      class: "btn btn-sm", style: "margin-top:10px",
+      class: "btn btn-sm", style: "margin-top:10px", id: "btnScanBoard",
       onClick: () => App.setVisionDebug(!App.visionDebug),
     }, App.visionDebug ? "Stop board scan" : "Scan board"));
     paintReadiness(box.querySelector("#readinessBody"));

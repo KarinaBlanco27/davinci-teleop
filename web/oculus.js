@@ -480,11 +480,7 @@
     });
     menu.appendChild(vrButton("Scan board", {
       id: "vrScanBtn", pos: "0.48 -0.01 0.01", w: 0.5, h: 0.11, wrap: 18, size: T.small,
-      onClick: () => {
-        App.setVisionDebug(!App.visionDebug);
-        const b = document.getElementById("vrScanBtn");
-        if (b) b._setLabel(App.visionDebug ? "Stop scan" : "Scan board");
-      },
+      onClick: () => App.setVisionDebug(!App.visionDebug),
     }));
 
     // ── Full width · link state, then start
@@ -507,6 +503,22 @@
       }));
     });
     return menu;
+  }
+
+  /** One state, two buttons: the menu's before a run and the HUD's during it.
+      Either one — or the desktop console — flips the same flag. */
+  function paintDebugButtons() {
+    const on = !!App.visionDebug;
+    const scan = document.getElementById("vrScanBtn");
+    if (scan) {
+      scan._setLabel(on ? "Stop scan" : "Scan board");
+      scan._setColor(on ? C.accentDim : C.surfaceHi, on ? C.accent : C.line);
+    }
+    const dbg = document.getElementById("vrDebugBtn");
+    if (dbg) {
+      dbg._setLabel(on ? "Debug view · ON" : "Debug view · OFF");
+      dbg._setColor(on ? C.accentDim : C.surfaceHi, on ? C.accent : C.line);
+    }
   }
 
   /** Board readiness, painted from the slave's ~1 Hz vision_status. */
@@ -633,6 +645,15 @@
         pos: `-0.90 ${-0.145 - i * 0.062} 0.01`,   // 0.062 > line height 0.024 x 1.35
       }));
     }
+
+    /* Detection overlay, reachable mid-run. Toggling it during a session only
+       flips the overlay on the slave — the baseline is left alone (it is only
+       reset when there is no session) and recordings keep the clean frames — so
+       it is safe to check what the detector sees without ruining the run. */
+    hud.appendChild(vrButton("Debug view · OFF", {
+      id: "vrDebugBtn", pos: "0.10 -0.33 0.01", w: 0.52, h: 0.11, wrap: 22, size: T.micro,
+      onClick: () => App.setVisionDebug(!App.visionDebug),
+    }));
 
     hud.appendChild(vrButton("FINISH", {
       id: "vrFinishBtn", pos: "0.68 -0.16 0.01", w: 0.44, h: 0.145, wrap: 12, size: T.lead,
@@ -1156,6 +1177,7 @@
       applyAllAspects();
       refreshMenuStatus();
       paintReadiness();
+      paintDebugButtons();
       resumeVideos();
       selectTask(state.selectedTask);
     }, { once: true });
@@ -1306,6 +1328,7 @@
   });
 
   App.bus.on("vision-status", (d) => { lastVisionStatus = d; paintReadiness(); });
+  App.bus.on("vision-debug", () => { if (sceneActive()) paintDebugButtons(); });
 
   // The run ended (Finish, Abort, or every ring placed): confirm it immediately.
   App.bus.on("open-session", (id) => {
@@ -1390,6 +1413,7 @@
     selectTask(state.selectedTask);
     refreshMenuStatus();
     paintReadiness();
+    paintDebugButtons();
     resumeVideos();
     // If a run is already going (started from the desktop console), drop straight
     // into the HUD instead of showing the setup menu.

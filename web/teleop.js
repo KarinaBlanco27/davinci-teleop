@@ -377,6 +377,9 @@
     const sent = broadcast({ type: "vision_debug", on: App.visionDebug });
     if (!sent) App.toast("Not connected yet: the overlay will sync once the arms connect.", "warn");
     else log(`Detection overlay ${App.visionDebug ? "ON" : "OFF"} (sent to ${sent} channels).`, "ok");
+    // Announced so every front-end (Evaluation view, Oculus menu and HUD) shows the
+    // same state no matter which one flipped it.
+    App.bus.emit("vision-debug", App.visionDebug);
     return sent;
   };
 
