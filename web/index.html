@@ -52,23 +52,24 @@
 
         <aside class="side-panel">
           <div class="side-head">
-            <h3>Telemetry</h3>
+            <h3>Controls</h3>
             <label class="switch">
               <input type="checkbox" id="chkSendCmds" checked />
               <span>Send commands</span>
             </label>
           </div>
           <div class="side-sub">Master readout: <span id="posState">—</span></div>
-          <div class="side-sub">
-            <label class="switch">
-              <input type="checkbox" id="chkVisionDebug" />
-              <span>Vision overlay (debug)</span>
-            </label>
-          </div>
-          <div id="telemetryArms"></div>
 
-          <h3 class="mt">Log</h3>
-          <div id="log" class="log"></div>
+          <!-- Diagnostics are collapsed by default: they are for troubleshooting, not for
+               operating, and the raw numbers crowd out the view while teleoperating. -->
+          <details class="diag">
+            <summary>Joint telemetry</summary>
+            <div id="telemetryArms"></div>
+          </details>
+          <details class="diag">
+            <summary>Connection log</summary>
+            <div id="log" class="log"></div>
+          </details>
         </aside>
       </div>
     </section>

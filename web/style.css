@@ -406,3 +406,49 @@ th:first-child, td:first-child { text-align: left; color: var(--text-dim); }
   .cam-slots { grid-template-columns: 1fr; }
   .metrics-grid { grid-template-columns: 1fr; }
 }
+
+/* ── Diagnostics (collapsed by default in Operate) ─────────────────────────── */
+.diag { margin-top: 12px; border-top: 1px solid var(--border); padding-top: 8px; }
+.diag > summary {
+  cursor: pointer; font-size: 13px; font-weight: 600; color: var(--text-dim);
+  list-style: none; padding: 4px 0; user-select: none;
+}
+.diag > summary::-webkit-details-marker { display: none; }
+.diag > summary::before { content: "▸ "; color: var(--text-dim); }
+.diag[open] > summary::before { content: "▾ "; }
+.diag > summary:hover { color: var(--text); }
+
+/* ── Board check (Evaluation) ──────────────────────────────────────────────── */
+.readiness { display: flex; flex-direction: column; gap: 8px; }
+.readiness-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 4px; }
+.readiness-list li { font-size: 13px; }
+.rd-ok { color: var(--ok); }
+.rd-bad { color: var(--warn); }
+
+/* ── Score breakdown ───────────────────────────────────────────────────────── */
+.score-formula {
+  display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
+  padding: 10px 12px; margin-top: 10px; border-radius: var(--r-lg);
+  background: var(--surface-2); font-size: 13px; color: var(--text-dim);
+}
+.score-formula small { opacity: .6; }
+.score-formula .sf-total { color: var(--text); }
+
+/* ── Coaching tips ─────────────────────────────────────────────────────────── */
+.tips-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.tips-list li { font-size: 13px; color: var(--text-dim); line-height: 1.45; }
+
+/* ── Per-transfer table ────────────────────────────────────────────────────── */
+.pt-table { width: 100%; border-collapse: collapse; font-size: 12.5px; font-variant-numeric: tabular-nums; }
+.pt-table th {
+  text-align: left; font-weight: 600; color: var(--text-dim); padding: 4px 6px;
+  border-bottom: 1px solid var(--border);
+}
+.pt-table td { padding: 4px 6px; border-bottom: 1px solid var(--border); }
+.pt-table tr:last-child td { border-bottom: 0; }
+.pt-worst td { background: color-mix(in srgb, var(--warn) 12%, transparent); }
+.pt-issue { color: var(--warn); }
+
+/* ── Task cards not scoreable yet ──────────────────────────────────────────── */
+.task-card.disabled { opacity: .45; cursor: not-allowed; }
+.task-card.disabled:hover { border-color: var(--border); transform: none; }

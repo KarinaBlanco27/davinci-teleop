@@ -241,6 +241,11 @@ def build_arm_pc(robot, source, name, args, log, io_lock, latest) -> RTCPeerConn
                             snap = ENGINE.live_snapshot()
                             if snap:
                                 channel.send(json.dumps({"type": "metrics_live", "data": snap}))
+                            else:
+                                # Sin sesion: estado del tablero para el panel de preparacion
+                                st = ENGINE.status_snapshot()
+                                if st:
+                                    channel.send(json.dumps({"type": "vision_status", "data": st}))
                 except Exception as e:
                     log.error(f"Error de telemetria: {e}")
                 await asyncio.sleep(period)

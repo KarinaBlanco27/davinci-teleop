@@ -188,9 +188,8 @@
     c.controlDc = c.pc.createDataChannel("control");
     c.controlDc.onopen = () => {
       log(`[${name}] DataChannel open.`, "ok");
-      // Sincronizar el estado del overlay de vision con el esclavo recien conectado
-      const dbg = $("chkVisionDebug");
-      if (dbg && dbg.checked) c.controlDc.send(JSON.stringify({ type: "vision_debug", on: true }));
+      // Push the current overlay state to a slave that has just connected
+      if (App.visionDebug) c.controlDc.send(JSON.stringify({ type: "vision_debug", on: true }));
     };
     c.controlDc.onclose = () => log(`[${name}] DataChannel closed.`);
     c.controlDc.onmessage = (ev) => {
@@ -205,6 +204,8 @@
         updateTable(name);
       } else if (msg.type === "metrics_live") {
         App.bus.emit("metrics-live", msg.data);
+      } else if (msg.type === "vision_status") {
+        App.bus.emit("vision-status", msg.data);   // board readiness (no session yet)
       } else if (msg.type === "metrics_final") {
         App.bus.emit("metrics-final", msg.data);
       }
@@ -348,18 +349,20 @@
     return sent;
   }
 
+  // Detection overlay. Kept as app state (not tied to one checkbox) because it is toggled
+  // from the Evaluation view, where it is used to check the board before a run.
+  App.visionDebug = false;
+  App.setVisionDebug = (on) => {
+    App.visionDebug = !!on;
+    const sent = broadcast({ type: "vision_debug", on: App.visionDebug });
+    if (!sent) App.toast("Not connected yet: the overlay will sync once the arms connect.", "warn");
+    else log(`Detection overlay ${App.visionDebug ? "ON" : "OFF"} (sent to ${sent} channels).`, "ok");
+    return sent;
+  };
+
   App.teleop = {
     init() {
       buildUI();
-      // Overlay de vision (debug): avisar al esclavo al cambiar el checkbox
-      const dbg = $("chkVisionDebug");
-      if (dbg) {
-        dbg.addEventListener("change", () => {
-          const sent = broadcast({ type: "vision_debug", on: dbg.checked });
-          if (!sent) App.toast("Not connected yet: overlay will sync when arms connect.", "warn");
-          else log(`Vision overlay ${dbg.checked ? "ON" : "OFF"} (sent to ${sent} channels).`, "ok");
-        });
-      }
       log(`Console ready (${ARMS.length} arms: ${ARMS.join(", ")}).`);
     },
     connectAll,

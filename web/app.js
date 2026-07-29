@@ -1,19 +1,19 @@
 // ============================================================================
 //  app.js — Bootstrap
-//  Une los modulos (teleop, session, history) e inicializa el router y la barra
-//  global. La logica vive en core.js / teleop.js / session.js / history.js.
+//  Wires the modules (teleop, session, history) together and starts the router and the
+//  global app bar. The logic lives in core.js / teleop.js / session.js / history.js.
 // ============================================================================
 (function () {
   const $ = App.$;
-  App.store.seedIfEmpty();
+  App.store.dropSeeded();   // clears fake example sessions left by earlier versions
 
-  // Inicializar cada modulo (construye el DOM de su vista)
+  // Initialise each module (each one builds the DOM of its view)
   App.teleop.init();
   App.session.init();
   App.history.init();
   App.router.init();
 
-  // Iconos SVG en la barra + iconos que generen los modulos al re-render
+  // SVG icons in the app bar + icons produced by modules when they re-render
   App.mountIcons();
   App.bus.on("view", () => App.mountIcons());
   App.bus.on("sessions", () => App.mountIcons());

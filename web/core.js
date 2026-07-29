@@ -19,7 +19,7 @@ const VIEWS = ["general1"];
 const ALL = [...ARMS, ...VIEWS];
 const hasRobot = (name) => ARMS.includes(name);
 
-// Etiquetas legibles por canal (los nombres internos = salas de señalizacion)
+// Human-readable labels per channel (internal names = signalling rooms)
 App.LABELS = { left: "Left Arm", right: "Right Arm", general1: "Top view" };
 App.SHORT = { left: "L", right: "R", general1: "Top" };
 App.label = (name) => App.LABELS[name] || (name.charAt(0).toUpperCase() + name.slice(1));
@@ -272,38 +272,47 @@ App.router = {
 };
 
 /* ---------------------------------------------------------------------------
- * Catalogo de TAREAS de evaluacion (circuitos quirurgicos)
+ * Catalogue of assessment TASKS
  * ------------------------------------------------------------------------- */
+// `available: false` = the vision module cannot score this task yet. Such tasks are shown
+// disabled instead of being startable: picking one would run the Peg Transfer scoring on it
+// and produce a meaningless result.
 App.TASKS = [
   {
-    id: "peg_transfer", label: "Peg Transfer", icon: "🔺", cameras: 2, targetSec: 300,
-    desc: "Transfer rings between pegs alternating both arms. Assesses bimanual coordination, precision and economy of motion.",
+    id: "peg_transfer", label: "Peg Transfer", icon: "🔺", available: true, rings: 6,
+    desc: "Move each ring to the opposite side, handing it over between arms mid-way. Assesses bimanual coordination, precision and economy of motion.",
   },
   {
-    id: "precision_cut", label: "Precision Cutting", icon: "✂️", cameras: 2, targetSec: 240,
+    id: "precision_cut", label: "Precision Cutting", icon: "✂️", available: false,
     desc: "Follow and cut a marked path without straying off the margin. Assesses fine control and stability.",
   },
   {
-    id: "suture", label: "Simple Suture", icon: "🧵", cameras: 2, targetSec: 420,
+    id: "suture", label: "Simple Suture", icon: "🧵", available: false,
     desc: "Pass the thread through the target points in order. Assesses dexterity, planning and depth handling.",
   },
 ];
 App.taskById = (id) => App.TASKS.find((t) => t.id === id);
 
 /* ---------------------------------------------------------------------------
- * Esquema de METRICAS (lo llenara el modulo de CV en la fase siguiente)
- * good: "high" = mas es mejor ; "low" = menos es mejor
+ * METRICS schema. Filled in by the vision module on the slave PC.
+ * good: "high" = higher is better ; "low" = lower is better
+ * group: "outcome" (what was achieved) · "quality" (how it was moved) · "errors"
  * ------------------------------------------------------------------------- */
 App.METRICS = [
-  { key: "completionTimeSec", label: "Completion time", unit: "s", good: "low" },
-  { key: "validTransfers", label: "Valid transfers (with handoff)", unit: "", good: "high" },
-  { key: "handoffs", label: "Bimanual handoffs", unit: "", good: "high" },
-  { key: "noHandoff", label: "Placements without handoff", unit: "", good: "low" },
-  { key: "economyOfMotion", label: "Economy of motion", unit: "%", good: "high" },
-  { key: "pathLengthTotal", label: "Path length", unit: "m", good: "low" },
-  { key: "smoothness", label: "Smoothness (anti-tremor)", unit: "/100", good: "high" },
-  { key: "bimanualSync", label: "Bimanual coordination", unit: "%", good: "high" },
+  { key: "validTransfers", label: "Valid transfers (with handoff)", unit: "", good: "high", group: "outcome" },
+  { key: "completionTimeSec", label: "Completion time", unit: "s", good: "low", group: "outcome" },
+  { key: "handoffs", label: "Bimanual handoffs", unit: "", good: "high", group: "outcome" },
+
+  { key: "economyOfMotion", label: "Economy of motion", unit: "%", good: "high", group: "quality" },
+  { key: "smoothness", label: "Smoothness", unit: "/100", good: "high", group: "quality" },
+  { key: "bimanualSync", label: "Bimanual coordination", unit: "%", good: "high", group: "quality" },
+  { key: "pathLengthTotal", label: "Path length", unit: "m", good: "low", group: "quality" },
+
+  { key: "drops", label: "Ring drops", unit: "", good: "low", group: "errors" },
+  { key: "regrasps", label: "Extra re-grasps", unit: "", good: "low", group: "errors" },
+  { key: "noHandoff", label: "Placements without handoff", unit: "", good: "low", group: "errors" },
 ];
+App.metricsIn = (group) => App.METRICS.filter((m) => m.group === group);
 
 App.scoreLevel = (total) => {
   if (total == null) return { label: "—", cls: "muted" };
@@ -337,7 +346,7 @@ App.store = {
   },
   remove(id) { this._write(this.all().filter((s) => s.id !== id)); },
 
-  /** Crea una sesion nueva con el esquema completo (campos de CV en null). */
+  /** Creates a new session with the full schema (vision fields start as null). */
   newSession(fields) {
     const now = Date.now();
     return Object.assign(
@@ -354,45 +363,18 @@ App.store = {
         arms: [...ARMS],
         metrics: Object.fromEntries(App.METRICS.map((m) => [m.key, null])),
         score: { total: null, level: null },
-        events: [],               // marcadores/anotaciones {t, label}
+        events: [],               // markers/annotations {t, label}
         notes: "",
       },
       fields || {}
     );
   },
 
-  /** Siembra datos de ejemplo la primera vez (para que el historial no este vacio). */
-  seedIfEmpty() {
-    if (this.all().length) return;
-    const mk = (daysAgo, task, status, dur, metrics, total, operator, notes) => {
-      const created = Date.now() - daysAgo * 86400000;
-      return {
-        id: "sess_seed_" + created,
-        createdAt: created,
-        operator,
-        task,
-        taskLabel: App.taskById(task).label,
-        status,
-        startedAt: created,
-        endedAt: created + dur,
-        durationMs: dur,
-        arms: [...ARMS],
-        metrics,
-        score: { total, level: App.scoreLevel(total).label },
-        events: [],
-        notes: notes || "",
-      };
-    };
-    this._write([
-      mk(1, "peg_transfer", "completed", 214000,
-        { completionTimeSec: 214, economyOfMotion: 82, pathLengthTotal: 6.4, smoothness: 74, bimanualSync: 68, errors: 2 },
-        76, "Yael Morales", "Good pace; slight tremor toward the end."),
-      mk(3, "suture", "completed", 388000,
-        { completionTimeSec: 388, economyOfMotion: 71, pathLengthTotal: 9.1, smoothness: 63, bimanualSync: 59, errors: 4 },
-        64, "Yael Morales", ""),
-      mk(5, "precision_cut", "aborted", 96000,
-        { completionTimeSec: null, economyOfMotion: null, pathLengthTotal: 3.1, smoothness: null, bimanualSync: null, errors: 1 },
-        null, "Guest", "Interrupted by the operator."),
-    ]);
+  /** Removes the fake example sessions seeded by earlier versions. This is an ASSESSMENT
+   *  tool: made-up metrics sitting next to real results in the same history can be mistaken
+   *  for actual performance, so no demo data is created any more. */
+  dropSeeded() {
+    const real = this.all().filter((s) => !String(s.id).startsWith("sess_seed_"));
+    if (real.length !== this.all().length) this._write(real);
   },
 };

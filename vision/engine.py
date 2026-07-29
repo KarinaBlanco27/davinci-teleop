@@ -420,6 +420,25 @@ class MetricsEngine:
             "done": self.fsm.transfers >= n_rings,
         }
 
+    def status_snapshot(self) -> dict | None:
+        """Estado del tablero para el panel de preparacion del navegador (antes de iniciar).
+        Solo hay datos si el worker esta corriendo, es decir con el overlay de debug activo o
+        con una sesion en curso; si no, devuelve None y la consola lo indica."""
+        if not (self.active or self.debug):
+            return None
+        left, right = self.fsm.side_counts()
+        n = self.cfg.get("n_rings", 6)
+        return {
+            "calibrated": bool(self.top.calibrated),
+            "aruco": bool(self.aruco.enabled and self.aruco.H is not None),
+            "ringsLeft": left,
+            "ringsRight": right,
+            "nRings": n,
+            "origin": getattr(self.fsm, "origin_label", ""),
+            # Listo = tablero localizado y todos los aros vistos en un mismo lado.
+            "ready": bool(self.top.calibrated and max(left, right) >= n),
+        }
+
     # ------------------------------------------------- overlay de depuracion
     def set_debug(self, on: bool):
         """Activa/desactiva el overlay. Arranca el worker si hace falta (permite
