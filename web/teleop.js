@@ -106,7 +106,20 @@
     App.status.setArm(name, sem);
     if (sem === "connected" && ARMS.every((a) => App.status.arms[a] === "connected")) {
       App.status.setConnection("connected");
+    } else if (App.status.connection === "connecting" && attemptSettled()) {
+      /* Every channel gave up: come back to "disconnected" so Connect is clickable again.
+         Without this the console stayed on "Connecting…" with the button disabled and the
+         only way out of a failed first attempt was reloading the page. */
+      App.status.setConnection("disconnected");
     }
+  }
+
+  // The attempt is over when no channel is still negotiating and none came up.
+  function attemptSettled() {
+    return ALL.every((a) => {
+      const st = App.status.arms[a];
+      return st === "failed" || st === "idle" || st === undefined;
+    });
   }
 
   function updateTable(name) {

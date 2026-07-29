@@ -166,8 +166,27 @@ async def on_cleanup(app: web.Application):
             pass
 
 
+@web.middleware
+async def no_cache(request: web.Request, handler):
+    """Sirve la consola SIN cache.
+
+    Los archivos de web/ cambian con cada `git pull` y el navegador se quedaba con los
+    viejos: al mezclar un index.html nuevo con un JS cacheado, la inicializacion fallaba
+    (el JS viejo busca elementos que ya no existen) y la interfaz quedaba muerta — botones
+    sin responder, pestañas que no cambian. Obligar a revalidar evita esa clase de fallo
+    sin depender de que el operador recuerde hacer Ctrl+Shift+R.
+    """
+    resp = await handler(request)
+    if request.path.startswith(("/positions", "/signal")):
+        return resp
+    resp.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
+    resp.headers["Pragma"] = "no-cache"
+    resp.headers["Expires"] = "0"
+    return resp
+
+
 def build_app(state: AppState) -> web.Application:
-    app = web.Application()
+    app = web.Application(middlewares=[no_cache])
     app["state"] = state
     app.router.add_get("/positions", positions_ws)
     app.router.add_get("/signal", signal_ws)
