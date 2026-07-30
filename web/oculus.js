@@ -34,6 +34,7 @@
   const state = {
     selectedTask: App.TASKS[0].id,
     operator: localStorage.getItem("davinci_last_operator") || "Guest",
+    roll: {},                    // channel -> 0 | 90 | 180 | 270 (image roll, degrees)
     lastCounts: { transfers: 0, errors: 0 },
     finishArmed: false,
     finishTimer: null,
@@ -209,14 +210,14 @@
   // overlay that covers the top camera is exactly the one you need to watch while
   // scanning the board.
   const LAYOUT = {
-    left:     { pos: "-1.45 0.16 -2.0", rot: "0 22 0",  h: 0.72 },
-    right:    { pos: "1.45 0.16 -2.0",  rot: "0 -22 0", h: 0.72 },
+    left:     { pos: "-1.45 0.20 -2.0", rot: "0 22 0",  h: 0.72 },
+    right:    { pos: "1.45 0.20 -2.0",  rot: "0 -22 0", h: 0.72 },
     general1: { pos: "0 0.88 -2.25",    rot: "0 0 0",   h: 0.92 },
   };
   function layoutFor(name, i, n) {
     if (LAYOUT[name]) return LAYOUT[name];
     const x = (i - (n - 1) / 2) * 2.1;
-    return { pos: `${x.toFixed(2)} 0.16 -2.0`, rot: `0 ${(-(i - (n - 1) / 2) * 22).toFixed(0)} 0`, h: 0.72 };
+    return { pos: `${x.toFixed(2)} 0.20 -2.0`, rot: `0 ${(-(i - (n - 1) / 2) * 22).toFixed(0)} 0`, h: 0.72 };
   }
 
   /* Live video texture. Rebinds whenever the stream (re)starts, so a camera that
@@ -323,33 +324,81 @@
     return g;
   }
 
-  /** Keep the panel at the video's real aspect so the image is never stretched. */
-  function applyAspect(name, w, hh) {
+  /* Sizes one panel from the video's real aspect and its roll, so the image is
+     never stretched and the rolled view still fills the same slot height. Only
+     the video plane turns: bezel, caption and warnings stay upright. */
+  function layoutPanel(name) {
     const g = document.getElementById(`vr-${name}`);
-    if (!g || !w || !hh) return;
-    const H = g._panelH || 0.72, W = H * (w / hh);
+    if (!g) return;
+    const v = document.getElementById(`video-${name}`);
+    const aspect = (v && v.videoWidth && v.videoHeight) ? v.videoWidth / v.videoHeight : 16 / 9;
+    const H = g._panelH || 0.72;
+    const roll = state.roll[name] || 0;
+    const upright = roll % 180 === 0;
+    // Plane keeps the video aspect; the ROLLED footprint is what has to fit the slot.
+    const ph = upright ? H : H / aspect;
+    const pw = ph * aspect;
+    const fw = upright ? pw : ph;          // footprint width  (after the roll)
+    const fh = upright ? ph : pw;          // footprint height (after the roll)
+
     const set = (id, ww, hhh) => {
       const el = document.getElementById(id);
-      if (el) { el.setAttribute("width", ww); if (hhh) el.setAttribute("height", hhh); }
+      if (el) { el.setAttribute("width", ww.toFixed(4)); el.setAttribute("height", hhh.toFixed(4)); }
     };
-    set(`vrscreen-${name}`, W, H);
-    set(`vrbezel-${name}`, W + 0.05, H + 0.13);
-    set(`vredge-${name}`, W + 0.062, H + 0.142);
-    // The caption sits on the panel edge, so it has to follow the new width.
     const move = (id, x, y) => {
       const el = document.getElementById(id);
-      if (el) el.setAttribute("position", `${x} ${y} 0.01`);
+      if (el) el.setAttribute("position", `${x.toFixed(4)} ${y.toFixed(4)} 0.01`);
     };
-    move(`vrdot-${name}`, -W / 2 + 0.012, -H / 2 - 0.042);
-    move(`vrtag-${name}`, -W / 2 + 0.035, -H / 2 - 0.042);
+    set(`vrscreen-${name}`, pw, ph);
+    const scr = document.getElementById(`vrscreen-${name}`);
+    if (scr) scr.setAttribute("rotation", `0 0 ${roll}`);
+    set(`vrbezel-${name}`, fw + 0.05, fh + 0.13);
+    set(`vredge-${name}`, fw + 0.062, fh + 0.142);
+    move(`vrdot-${name}`, -fw / 2 + 0.012, -fh / 2 - 0.042);
+    move(`vrtag-${name}`, -fw / 2 + 0.035, -fh / 2 - 0.042);
   }
-  function applyAllAspects() {
-    channels().forEach((name) => {
-      const v = document.getElementById(`video-${name}`);
-      if (v && v.videoWidth) applyAspect(name, v.videoWidth, v.videoHeight);
+  function applyAllAspects() { channels().forEach(layoutPanel); }
+  App.bus.on("video-ready", ({ name }) => layoutPanel(name));
+
+  /* Image roll, in 90-degree steps.
+   *
+   * This is a CALIBRATION control, not an in-flight one, and it is deliberately
+   * unavailable while a run is going. Rolling the view breaks the visual-motor
+   * mapping: "right" on the leader stops looking like "right" on screen. That is
+   *   - a physical hazard, because the operator commands a direction they did not
+   *     intend and nothing here detects collisions; and
+   *   - a measurement hazard, because economy of motion, smoothness and bimanual
+   *     coordination all degrade from the misalignment rather than from skill, so
+   *     runs recorded at different orientations are not comparable.
+   * Fixing a camera that is physically mounted sideways is the legitimate use, and
+   * that belongs before the run — not with hands on the arms.
+   */
+  function rotateView(name) {
+    if (App.sessionApi.isActive()) {
+      SFX.nope();
+      vrToast("Not while a run is active — finish first", C.warn, 2400);
+      return;
+    }
+    state.roll[name] = ((state.roll[name] || 0) + 90) % 360;
+    layoutPanel(name);
+    paintRotateButtons();
+  }
+
+  function paintRotateButtons() {
+    const anyRolled = channels().some((n) => (state.roll[n] || 0) !== 0);
+    channels().forEach((n) => {
+      const b = document.getElementById(`vrRot-${n}`);
+      if (!b) return;
+      const deg = state.roll[n] || 0;
+      b._setLabel(`${App.shortLabel(n)} ${deg}`);
+      b._setColor(deg ? "#5a4410" : C.surfaceHi, deg ? C.warn : C.line);
     });
+    const head = document.getElementById("vrRotHead");
+    if (head) {
+      setText(head, anyRolled ? "ROTATE VIEW · MAPPING CHANGED" : "ROTATE VIEW (DEG)");
+      head.setAttribute("text", "color", anyRolled ? C.warn : C.accent);
+    }
   }
-  App.bus.on("video-ready", ({ name, w, h }) => applyAspect(name, w, h));
 
   /* ------------------------------------------------------------------ *
    * Layout persistence (per operator, relative to the console root)
@@ -363,7 +412,10 @@
       const p = document.getElementById(`vr-${name}`);
       if (!p) return;
       const o = p.object3D;
-      data[name] = { p: o.position.toArray(), q: o.quaternion.toArray(), s: o.scale.x };
+      // The roll belongs here too: it describes how the camera is mounted, so it
+      // has to survive a restart just like the panel placement does.
+      data[name] = { p: o.position.toArray(), q: o.quaternion.toArray(), s: o.scale.x,
+                     r: state.roll[name] || 0 };
     });
     localStorage.setItem(layoutKey(), JSON.stringify(data));
     App.toast("Camera layout saved.", "ok");
@@ -381,6 +433,7 @@
       p.object3D.position.fromArray(d.p);
       p.object3D.quaternion.fromArray(d.q);
       p.object3D.scale.set(d.s, d.s, d.s);
+      state.roll[name] = [0, 90, 180, 270].includes(d.r) ? d.r : 0;
     });
     return true;
   }
@@ -429,46 +482,50 @@
   function buildMenu() {
     const menu = document.createElement("a-entity");
     menu.setAttribute("id", "vrMenu");
-    menu.setAttribute("position", "0 -0.82 -1.5");
+    // y chosen so the card's TOP EDGE stays below the wrist panels: it grew to fit
+    // the operator and rotation rows, and growing upward would cover them.
+    menu.setAttribute("position", "0 -0.90 -1.5");
     menu.setAttribute("visible", String(!App.sessionApi.isActive()));
 
     /* Wide and low — the same "console surface" the HUD occupies. An overlay sits
        nearer the eye than the camera panels, so it covers far more of the view
        than its size suggests; this one is kept below them on purpose. */
-    menu.appendChild(plane(2.12, 1.48, C.line, { pos: "0 0 -0.012", opacity: 0.9 }));
-    menu.appendChild(plane(2.10, 1.46, C.surface, { pos: "0 0 -0.008", opacity: 0.97 }));
-    menu.appendChild(plane(2.10, 0.055, C.accent, { pos: "0 0.7025 -0.006" }));
+    // Growing sideways is free: the menu sits BELOW the camera panels, so extra
+    // width costs no view of them, while extra height would eat into them.
+    menu.appendChild(plane(2.42, 1.62, C.line, { pos: "0 0 -0.012", opacity: 0.9 }));
+    menu.appendChild(plane(2.40, 1.60, C.surface, { pos: "0 0 -0.008", opacity: 0.97 }));
+    menu.appendChild(plane(2.40, 0.055, C.accent, { pos: "0 0.7725 -0.006" }));
 
     menu.appendChild(label("NEW ASSESSMENT SESSION", {
-      size: T.title, color: C.text, align: "left", pos: "-1.00 0.605 0.01",
+      size: T.title, color: C.text, align: "left", pos: "-1.15 0.675 0.01",
     }));
-    menu.appendChild(plane(1.98, 0.004, C.line, { pos: "0 0.545 0.005", opacity: 0.7 }));
+    menu.appendChild(plane(2.28, 0.004, C.line, { pos: "0 0.615 0.005", opacity: 0.7 }));
 
     // ── 01 · Operator. No keyboard in VR, so it is a pick list: whoever has run
     //    before, plus Guest. The desktop console remains the place to type a new name.
     menu.appendChild(label("OPERATOR", {
-      size: T.micro, color: C.accent, align: "left", pos: "-1.00 0.475 0.01",
+      size: T.micro, color: C.accent, align: "left", pos: "-1.15 0.545 0.01",
     }));
     operatorButtons.length = 0;
     knownOperators().forEach((name, i) => {
-      const b = vrButton(name.length > 15 ? name.slice(0, 14) + "…" : name, {
-        pos: `${-0.78 + i * 0.52} 0.375 0.01`, w: 0.46, h: 0.13, wrap: 18, size: T.body,
+      const b = vrButton(name.length > 16 ? name.slice(0, 15) + "…" : name, {
+        pos: `${-0.87 + i * 0.58} 0.445 0.01`, w: 0.52, h: 0.13, wrap: 20, size: T.body,
         onClick: () => selectOperator(name),
       });
       b.dataset.operator = name;
       operatorButtons.push(b);
       menu.appendChild(b);
     });
-    menu.appendChild(plane(1.98, 0.004, C.line, { pos: "0 0.29 0.005", opacity: 0.7 }));
+    menu.appendChild(plane(2.28, 0.004, C.line, { pos: "0 0.36 0.005", opacity: 0.7 }));
 
     // ── 02 · Task
     menu.appendChild(label("TASK", {
-      size: T.micro, color: C.accent, align: "left", pos: "-1.00 0.225 0.01",
+      size: T.micro, color: C.accent, align: "left", pos: "-1.15 0.295 0.01",
     }));
     taskButtons.length = 0;
     App.TASKS.forEach((t, i) => {
       const b = vrButton(t.available ? t.label : `${t.label} · soon`, {
-        pos: `-0.52 ${0.11 - i * 0.17} 0.01`, w: 0.95, h: 0.15, wrap: 24,
+        pos: `-0.62 ${0.18 - i * 0.17} 0.01`, w: 1.02, h: 0.15, wrap: 26,
         size: T.body, enabled: !!t.available,
         onClick: () => selectTask(t.id),
       });
@@ -480,7 +537,7 @@
 
     // ── 03 · Board readiness (the desktop panel's three checks)
     menu.appendChild(label("BOARD READINESS", {
-      size: T.micro, color: C.accent, align: "left", pos: "0.06 0.225 0.01",
+      size: T.micro, color: C.accent, align: "left", pos: "0.08 0.295 0.01",
     }));
     const checks = [
       ["vrChkBoard", "Board located (ArUco)"],
@@ -488,21 +545,32 @@
       ["vrChkReady", "Ready to start"],
     ];
     checks.forEach(([id, text], i) => {
-      const ry = 0.11 - i * 0.075;               // 0.075 > line height 0.024 x 1.35
-      menu.appendChild(label(text, { size: T.micro, color: C.muted, align: "left", pos: `0.06 ${ry} 0.01` }));
-      menu.appendChild(label("—", { id, size: T.micro, color: C.muted, align: "right", pos: `1.00 ${ry} 0.01` }));
+      const ry = 0.18 - i * 0.075;               // 0.075 > line height 0.024 x 1.35
+      menu.appendChild(label(text, { size: T.micro, color: C.muted, align: "left", pos: `0.10 ${ry} 0.01` }));
+      menu.appendChild(label("—", { id, size: T.micro, color: C.muted, align: "right", pos: `1.15 ${ry} 0.01` }));
     });
     menu.appendChild(vrButton("Scan board", {
-      id: "vrScanBtn", pos: "0.53 -0.155 0.01", w: 0.62, h: 0.13, wrap: 18, size: T.small,
+      id: "vrScanBtn", pos: "0.62 -0.06 0.01", w: 0.52, h: 0.13, wrap: 18, size: T.small,
       onClick: () => App.setVisionDebug(!App.visionDebug),
     }));
 
+    // ── 04 · Image roll. Setup-only on purpose (see rotateView).
+    menu.appendChild(label("ROTATE VIEW (DEG)", {
+      id: "vrRotHead", size: T.micro, color: C.accent, align: "left", pos: "0.08 -0.06 0.01",
+    }));
+    channels().forEach((name, i) => {
+      menu.appendChild(vrButton(`${App.shortLabel(name)} 0`, {
+        id: `vrRot-${name}`, pos: `${0.26 + i * 0.36} -0.185 0.01`, w: 0.33, h: 0.12,
+        wrap: 12, size: T.micro, onClick: () => rotateView(name),
+      }));
+    });
+
     // ── Full width · link state, then start
     menu.appendChild(label("—", {
-      size: T.micro, color: C.muted, pos: "0 -0.35 0.01", id: "vrMenuLink", wrap: 66,
+      size: T.micro, color: C.muted, pos: "0 -0.32 0.01", id: "vrMenuLink", wrap: 78,
     }));
     menu.appendChild(vrButton("START SESSION", {
-      id: "vrStartBtn", pos: "0 -0.48 0.01", w: 1.25, h: 0.17, size: T.lead,
+      id: "vrStartBtn", pos: "0 -0.46 0.01", w: 1.4, h: 0.18, size: T.lead,
       color: C.accentDim, edge: C.accent, onClick: startFromVR,
     }));
 
@@ -512,7 +580,7 @@
     ];
     tools.forEach(([text, fn], i) => {
       menu.appendChild(vrButton(text, {
-        pos: `${-0.78 + i * 0.52} -0.655 0.01`, w: 0.48, h: 0.11, wrap: 16,
+        pos: `${-0.87 + i * 0.58} -0.66 0.01`, w: 0.52, h: 0.12, wrap: 16,
         size: T.micro, onClick: fn,
       }));
     });
@@ -1209,6 +1277,7 @@
       refreshMenuStatus();
       paintReadiness();
       paintDebugButtons();
+      paintRotateButtons();
       resumeVideos();
       selectTask(state.selectedTask);
       selectOperator(state.operator);
@@ -1449,6 +1518,7 @@
     refreshMenuStatus();
     paintReadiness();
     paintDebugButtons();
+    paintRotateButtons();
     resumeVideos();
     // If a run is already going (started from the desktop console), drop straight
     // into the HUD instead of showing the setup menu.
